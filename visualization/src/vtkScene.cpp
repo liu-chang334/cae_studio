@@ -1,4 +1,5 @@
 #include "vtkScene.h"
+#include "vtkBuilder.h"
 
 #include <algorithm>
 #include <charconv>
@@ -26,6 +27,8 @@
 #include <vtkDoubleArray.h>
 #include <vtkExtractCells.h>
 #include <vtkExtractEdges.h>
+#include <vtkFieldData.h>
+#include <vtkIdTypeArray.h>
 #include <vtkLabelPlacementMapper.h>
 #include <vtkLookupTable.h>
 #include <vtkMatrix4x4.h>
@@ -54,6 +57,7 @@
 
 namespace {
 using Point = std::array<double, 3>;
+constexpr std::array<unsigned char, 3> constraintColor{23, 63, 112};
 
 Point shifted(Point point, int axis, double distance) {
     point[axis] += distance;
@@ -76,7 +80,9 @@ public:
         }
     }
 
-    vtkSmartPointer<vtkActor2D> actor(double r, double g, double b) {
+    void segment(const Point &start, const Point &end) { line({start, end}); }
+
+    vtkSmartPointer<vtkActor2D> actor(double r, double g, double b, double lineWidth = 1.5) {
         if (points_->GetNumberOfPoints() == 0)
             return nullptr;
         vtkNew<vtkPolyData> data;
@@ -92,7 +98,7 @@ public:
         auto actor = vtkSmartPointer<vtkActor2D>::New();
         actor->SetMapper(mapper);
         actor->GetProperty()->SetColor(r, g, b);
-        actor->GetProperty()->SetLineWidth(1.5);
+        actor->GetProperty()->SetLineWidth(lineWidth);
         actor->GetProperty()->SetPointSize(3.5);
         actor->GetProperty()->SetDisplayLocationToForeground();
         actor->PickableOff();
@@ -193,6 +199,7 @@ void vtkScene::setMesh(vtkUnstructuredGrid *grid, bool resetView) {
     meshActor_->GetProperty()->EdgeVisibilityOff();
     renderer_->AddActor(meshActor_);
     buildMeshEdges();
+    buildKinematicCouplingLines();
     setMeshRevealProgress(1.0);
     if (resetView)
         resetCamera();
@@ -200,14 +207,36 @@ void vtkScene::setMesh(vtkUnstructuredGrid *grid, bool resetView) {
         renderer_->ResetCameraClippingRange();
 }
 
+void vtkScene::buildKinematicCouplingLines() {
+    auto *links = vtkIdTypeArray::SafeDownCast(grid_->GetFieldData()->GetArray(vtkBuilder::kinematicCouplingLinks));
+    if (!links || links->GetNumberOfComponents() != 2)
+        return;
+
+    SymbolGeometry geometry;
+    for (vtkIdType i = 0; i < links->GetNumberOfTuples(); ++i) {
+        vtkIdType endpoints[2];
+        links->GetTypedTuple(i, endpoints);
+        Point reference, node;
+        grid_->GetPoint(endpoints[0], reference.data());
+        grid_->GetPoint(endpoints[1], node.data());
+        geometry.segment(reference, node);
+    }
+    kinematicCouplingLines_ = geometry.actor(75.0 / 255.0, 104.0 / 255.0, 135.0 / 255.0, 1.0);
+    if (kinematicCouplingLines_) {
+        kinematicCouplingLines_->GetProperty()->SetOpacity(0.52);
+        renderer_->AddActor2D(kinematicCouplingLines_);
+    }
+}
+
 void vtkScene::setConditionSymbols(const ConditionSymbols &symbols) {
-    for (auto *actor : {&loadSymbols_, &loadValues_, &boundarySymbols_}) {
+    for (auto *actor : {&loadSymbols_, &loadValues_, &boundarySymbols_, &boundaryBackdrop_}) {
         if (*actor)
             renderer_->RemoveActor2D(*actor);
         *actor = nullptr;
     }
     boundaryNodes_.clear();
     boundaryGeometry_ = nullptr;
+    boundaryBackdropGeometry_ = nullptr;
     boundaryView_ = {};
     loadLabels_.clear();
     shownLoadLabels_.clear();
@@ -287,8 +316,22 @@ void vtkScene::setConditionSymbols(const ConditionSymbols &symbols) {
         boundarySymbols_->GetProperty()->SetDisplayLocationToForeground();
         boundarySymbols_->PickableOff();
         boundarySymbols_->SetVisibility(false);
+        if (kinematicCouplingLines_) {
+            boundaryBackdropGeometry_ = vtkSmartPointer<vtkPolyData>::New();
+            vtkNew<vtkPolyDataMapper2D> backdropMapper;
+            backdropMapper->SetInputData(boundaryBackdropGeometry_);
+            backdropMapper->ScalarVisibilityOff();
+            boundaryBackdrop_ = vtkSmartPointer<vtkActor2D>::New();
+            boundaryBackdrop_->SetMapper(backdropMapper);
+            boundaryBackdrop_->GetProperty()->SetColor(0.98, 0.99, 1.0);
+            boundaryBackdrop_->GetProperty()->SetDisplayLocationToForeground();
+            boundaryBackdrop_->PickableOff();
+            boundaryBackdrop_->SetVisibility(false);
+        }
     }
-    for (auto *actor : {loadSymbols_.GetPointer(), boundarySymbols_.GetPointer(), loadValues_.GetPointer()})
+    // 耦合线已先加入渲染器，浅色衬底遮住穿过图标的线，再绘制六边形。
+    for (auto *actor : {loadSymbols_.GetPointer(), boundaryBackdrop_.GetPointer(),
+                        boundarySymbols_.GetPointer(), loadValues_.GetPointer()})
         if (actor)
             renderer_->AddActor2D(actor);
 }
@@ -300,6 +343,10 @@ void vtkScene::setConditionVisibility(LoadDisplayMode loadMode, bool showBoundar
         loadValues_->SetVisibility(loadMode == LoadDisplayMode::Values);
     if (boundarySymbols_)
         boundarySymbols_->SetVisibility(showBoundaries);
+    if (boundaryBackdrop_)
+        boundaryBackdrop_->SetVisibility(showBoundaries);
+    if (kinematicCouplingLines_)
+        kinematicCouplingLines_->SetVisibility(showBoundaries);
 }
 
 void vtkScene::updateConditionOverlays() {
@@ -392,29 +439,42 @@ void vtkScene::updateBoundarySymbols(const std::array<int, 4> &viewport) {
     // 屏幕上固定尺寸，旋转模型时分区方向保持稳定。
     constexpr double halfSqrt3 = 0.8660254037844386;
     constexpr double radius = 9.0;
+    constexpr double backdropRadius = radius + 2.0;
     constexpr std::array<std::array<double, 2>, NodalBoundary::dofCount> hex{{
         {0.0, 1.0}, {-halfSqrt3, 0.5}, {-halfSqrt3, -0.5}, {0.0, -1.0}, {halfSqrt3, -0.5}, {halfSqrt3, 0.5}}};
     // 自由度顺序为右侧从上到下 U1–U3，再到左侧从上到下 R1–R3。
     constexpr std::array<std::size_t, NodalBoundary::dofCount> sectorsByDof{5, 4, 3, 0, 1, 2};
     using Color = std::array<unsigned char, 3>;
-    constexpr Color constrained{23, 63, 112};
     constexpr Color border{38, 67, 83};
     constexpr Color inactive{220, 230, 239};
     vtkNew<vtkPoints> points;
     vtkNew<vtkCellArray> outlines;
     vtkNew<vtkCellArray> polygons;
+    vtkSmartPointer<vtkPoints> backdropPoints;
+    vtkSmartPointer<vtkCellArray> backdropFaces;
+    if (boundaryBackdropGeometry_) {
+        backdropPoints = vtkSmartPointer<vtkPoints>::New();
+        backdropFaces = vtkSmartPointer<vtkCellArray>::New();
+    }
     vtkNew<vtkUnsignedCharArray> colors;
     colors->SetNumberOfComponents(3);
 
+    const double visibleRadius = boundaryBackdropGeometry_ ? backdropRadius : radius;
     for (const auto &node : boundaryNodes_) {
         renderer_->SetWorldPoint(node.point[0], node.point[1], node.point[2], 1.0);
         renderer_->WorldToDisplay();
         const auto *display = renderer_->GetDisplayPoint();
         const double x = display[0] - viewport[0];
         const double y = display[1] - viewport[1];
-        if (display[2] < 0.0 || display[2] > 1.0 || x < -radius || y < -radius ||
-            x > viewport[2] + radius || y > viewport[3] + radius)
+        if (display[2] < 0.0 || display[2] > 1.0 || x < -visibleRadius || y < -visibleRadius ||
+            x > viewport[2] + visibleRadius || y > viewport[3] + visibleRadius)
             continue;
+        if (boundaryBackdropGeometry_) {
+            backdropFaces->InsertNextCell(static_cast<int>(hex.size()));
+            for (const auto &vertex : hex)
+                backdropFaces->InsertCellPoint(
+                    backdropPoints->InsertNextPoint(x + backdropRadius * vertex[0], y + backdropRadius * vertex[1], 0.0));
+        }
         std::array<vtkIdType, 7> outline;
         for (std::size_t i = 0; i < hex.size(); ++i) {
             outline[i] = points->InsertNextPoint(x + radius * hex[i][0], y + radius * hex[i][1], 0.0);
@@ -432,7 +492,7 @@ void vtkScene::updateBoundarySymbols(const std::array<int, 4> &viewport) {
             const auto &a = hex[sector];
             const auto &b = hex[(sector + 1) % hex.size()];
             const std::array centroid{(a[0] + b[0]) / 3.0, (a[1] + b[1]) / 3.0};
-            const auto &color = (node.directions & (1u << dof)) != 0 ? constrained : inactive;
+            const auto &color = (node.directions & (1u << dof)) != 0 ? constraintColor : inactive;
             polygons->InsertNextCell(3);
             for (const auto &vertex : {std::array{0.0, 0.0}, a, b}) {
                 const double vx = 0.91 * vertex[0] + 0.09 * centroid[0];
@@ -446,6 +506,10 @@ void vtkScene::updateBoundarySymbols(const std::array<int, 4> &viewport) {
     boundaryGeometry_->SetLines(outlines);
     boundaryGeometry_->SetPolys(polygons);
     boundaryGeometry_->GetPointData()->SetScalars(colors);
+    if (boundaryBackdropGeometry_) {
+        boundaryBackdropGeometry_->SetPoints(backdropPoints);
+        boundaryBackdropGeometry_->SetPolys(backdropFaces);
+    }
 }
 
 bool vtkScene::setContour(const char *arrayName, const char *title, bool showLegend, const char *legendFooter) {
@@ -615,6 +679,10 @@ void vtkScene::clear() {
     // 1. 清除高亮
     clearHighlight();
     setConditionSymbols({});
+    if (kinematicCouplingLines_) {
+        renderer_->RemoveActor2D(kinematicCouplingLines_);
+        kinematicCouplingLines_ = nullptr;
+    }
     // 2. 移除渲染器中的所有对象
     if (meshActor_)
         renderer_->RemoveActor(meshActor_);

@@ -508,6 +508,73 @@ Base, 1, 3
     expect(model.kinematicCouplings.size() == 1 && model.kinematicCouplings[0].referenceNode == 9 &&
                model.kinematicCouplings[0].surfaceNodes == std::vector<MeshId>{2, 3, 6, 7},
            "Kinematic coupling could not resolve its surface or reference node");
+    const auto coupledGrid = vtkBuilder{}.build(model.mesh, model.kinematicCouplings);
+    expect(coupledGrid.success(), "Could not build the coupled mesh for display");
+    vtkScene scene;
+    scene.setMesh(coupledGrid.grid);
+    auto *overlays = scene.renderer()->GetActors2D();
+    overlays->InitTraversal();
+    auto *relations = overlays->GetNextActor2D();
+    expect(overlays->GetNumberOfItems() == 1 && relations && !relations->GetVisibility() && !relations->GetPickable(),
+           "The coupling overlay should be hidden until the constraint layer is shown");
+    scene.setConditionVisibility(LoadDisplayMode::Hidden, true);
+    const auto *color = relations->GetProperty()->GetColor();
+    expect(relations->GetVisibility() && relations->GetProperty()->GetLineWidth() == 1.0 &&
+               relations->GetProperty()->GetOpacity() == 0.52 &&
+               color[0] == 75.0 / 255.0 && color[1] == 104.0 / 255.0 && color[2] == 135.0 / 255.0,
+           "Coupling lines should be thin, translucent, and distinct from the constraint fill");
+    auto *mapper = vtkPolyDataMapper2D::SafeDownCast(relations->GetMapper());
+    auto *geometry = mapper ? mapper->GetInput() : nullptr;
+    const auto &surface = model.kinematicCouplings[0].surfaceNodes;
+    expect(geometry && geometry->GetNumberOfLines() == static_cast<vtkIdType>(surface.size()),
+           "Expected one coupling line per surface node");
+    for (vtkIdType link = 0; link < geometry->GetNumberOfLines(); ++link) {
+        vtkIdType count{};
+        const vtkIdType *ids{};
+        geometry->GetLines()->GetCellAtId(link, count, ids);
+        expect(count == 2, "A coupling line should have two endpoints");
+        std::array<double, 3> reference, node;
+        geometry->GetPoint(ids[0], reference.data());
+        geometry->GetPoint(ids[1], node.data());
+        expect(reference == model.mesh.nodes[8].coordinates && node == model.mesh.nodes[surface[link] - 1].coordinates,
+               "A coupling line did not join the reference point to its surface node");
+    }
+    scene.setConditionSymbols(vtkBuilder::buildConditionSymbols(model, &model.steps[0]));
+    overlays = scene.renderer()->GetActors2D();
+    overlays->InitTraversal();
+    expect(overlays->GetNextActor2D() == relations && relations->GetVisibility(),
+           "Changing analysis step markers should preserve the visible coupling overlay");
+    overlays->GetNextActor2D();  // 荷载箭头
+    auto *backdrop = overlays->GetNextActor2D();
+    auto *sectors = overlays->GetNextActor2D();
+    scene.setConditionVisibility(LoadDisplayMode::Arrows, true);
+    expect(backdrop && sectors && backdrop->GetVisibility() && sectors->GetVisibility() && !backdrop->GetPickable() &&
+               backdrop->GetProperty()->GetOpacity() == 1.0 && backdrop->GetProperty()->GetColor()[0] > 0.95,
+           "A light opaque backing should draw between the coupling lines and the constraint sectors");
+    vtkNew<vtkRenderWindow> overlayWindow;
+    overlayWindow->SetSize(800, 600);
+    overlayWindow->AddRenderer(scene.renderer());
+    scene.renderer()->InvokeEvent(vtkCommand::StartEvent);
+    auto *backdropMapper = vtkPolyDataMapper2D::SafeDownCast(backdrop->GetMapper());
+    auto *sectorMapper = vtkPolyDataMapper2D::SafeDownCast(sectors->GetMapper());
+    auto *backdropData = backdropMapper ? backdropMapper->GetInput() : nullptr;
+    auto *sectorData = sectorMapper ? sectorMapper->GetInput() : nullptr;
+    expect(backdropData && sectorData && backdropData->GetNumberOfPolys() > 0 &&
+               6 * backdropData->GetNumberOfPolys() == sectorData->GetNumberOfPolys(),
+           "Expected one backing polygon per six-sector constraint marker");
+    std::array<double, 3> topOfBackdrop, topOfMarker;
+    backdropData->GetPoint(0, topOfBackdrop.data());
+    sectorData->GetPoint(0, topOfMarker.data());
+    expect(std::abs(topOfBackdrop[1] - topOfMarker[1] - 2.0) < 1e-3, "The light backing should extend beyond the marker border");
+    scene.setConditionVisibility(LoadDisplayMode::Arrows, false);
+    expect(!relations->GetVisibility() && !backdrop->GetVisibility(), "Coupling lines and backing should follow boundary visibility");
+    vtkNew<vtkUnstructuredGrid> resultGrid;
+    resultGrid->ShallowCopy(coupledGrid.grid);
+    scene.setMesh(resultGrid);
+    expect(scene.renderer()->GetActors2D()->GetNumberOfItems() == 1, "The result mesh lost its coupling overlay");
+    scene.setMesh(vtkBuilder{}.build(model.mesh).grid);
+    expect(scene.renderer()->GetActors2D()->GetNumberOfItems() == 0, "An unrelated mesh retained the previous coupling overlay");
+
     const AnalysisProblemBuilder analysis(model);
     const auto ke = analysis.element(1).computeElasticStiffness();
     linalg::VectorX unitRotation(3 * model.mesh.nodes.size(), 0.0);

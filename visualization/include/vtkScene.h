@@ -98,6 +98,7 @@ private:
     void highlightNode(vtkIdType pointId);
 
     void buildMeshEdges();
+    void buildKinematicCouplingLines();
     void buildEdgeWave(vtkPolyData *edges);
     void updateLegendPosition();
     void updateConditionOverlays();
@@ -124,7 +125,10 @@ private:
     std::vector<LoadLabel> loadLabels_;
     std::vector<std::size_t> shownLoadLabels_;
     vtkSmartPointer<vtkActor2D> boundarySymbols_;
+    vtkSmartPointer<vtkActor2D> boundaryBackdrop_;
+    vtkSmartPointer<vtkActor2D> kinematicCouplingLines_;
     vtkSmartPointer<vtkPolyData> boundaryGeometry_;
+    vtkSmartPointer<vtkPolyData> boundaryBackdropGeometry_;
     struct BoundaryNode {
         std::array<double, 3> point;
         unsigned int directions;

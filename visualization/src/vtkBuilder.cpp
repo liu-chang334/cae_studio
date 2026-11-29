@@ -9,6 +9,9 @@
 
 #include <vtkCellData.h>
 #include <vtkDoubleArray.h>
+#include <vtkFieldData.h>
+#include <vtkIdTypeArray.h>
+#include <vtkNew.h>
 #include <vtkPointData.h>
 #include <vtkTypeInt64Array.h>
 
@@ -35,7 +38,7 @@ ConditionSymbols vtkBuilder::buildConditionSymbols(const FEModel &model, const A
     return symbols;
 }
 
-vtkBuildResult vtkBuilder::build(const MeshData &mesh) const {
+vtkBuildResult vtkBuilder::build(const MeshData &mesh, const std::vector<KinematicCoupling> &couplings) const {
     vtkBuildResult result;
     // 检查网格数据是否有效
     if (mesh.nodes.empty() || mesh.elements.empty()) {
@@ -106,6 +109,25 @@ vtkBuildResult vtkBuilder::build(const MeshData &mesh) const {
         elementIds->InsertNextValue(static_cast<vtkTypeInt64>(element.id));  // 保留原始单元号
     }
     grid->GetCellData()->AddArray(elementIds);
+    if (!couplings.empty()) {
+        // 将连接点索引存入网格场数据，后处理网格浅拷贝时可直接复用。
+        vtkNew<vtkIdTypeArray> links;
+        links->SetName(kinematicCouplingLinks);
+        links->SetNumberOfComponents(2);
+        for (const auto &coupling : couplings) {
+            const auto reference = id2pid.find(coupling.referenceNode);
+            if (reference == id2pid.end())
+                return {nullptr, QStringLiteral("运动耦合 %1 引用了不存在的参考点").arg(QString::fromStdString(coupling.name))};
+            for (const auto nodeId : coupling.surfaceNodes) {
+                const auto node = id2pid.find(nodeId);
+                if (node == id2pid.end())
+                    return {nullptr, QStringLiteral("运动耦合 %1 引用了不存在的端面节点").arg(QString::fromStdString(coupling.name))};
+                const vtkIdType endpoints[]{reference->second, node->second};
+                links->InsertNextTypedTuple(endpoints);
+            }
+        }
+        grid->GetFieldData()->AddArray(links);
+    }
     result.grid = grid;
     return result;
 }

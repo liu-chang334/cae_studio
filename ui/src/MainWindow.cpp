@@ -308,13 +308,14 @@ void MainWindow::setupToolPalettes() {
     });
 
     showLoadsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-loads.svg")), tr("显示集中荷载"), this);
-    showBoundariesAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-boundaries.svg")), tr("显示位移约束"), this);
+    showBoundariesAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-boundaries.svg")), tr("显示位移约束与运动耦合"), this);
     showLoadsAction_->setToolTip(tr("显示蓝色集中荷载箭头"));
     showLoadsAction_->setCheckable(true);
     connect(showLoadsAction_, &QAction::triggered, this, &MainWindow::cycleLoadDisplay);
     showBoundariesAction_->setToolTip(tr("位移约束六边形 · 淡灰蓝色为自由，深蓝色为约束\n"
                                         "右侧从上到下为平动 U1、U2、U3\n"
-                                        "左侧从上到下为转动 R1、R2、R3"));
+                                        "左侧从上到下为转动 R1、R2、R3\n"
+                                        "灰蓝细线连接运动耦合的参考点和端面节点"));
     showBoundariesAction_->setCheckable(true);
     connect(showBoundariesAction_, &QAction::toggled, this, [this](bool visible) {
         viewport_->setConditionVisibility(loadDisplayMode_, visible);
@@ -565,7 +566,7 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
         syncModelStepToResult();
     updateActionStates();
     updateResultDisplay();
-    if (changed)
+    if (changed || workspace_ == Workspace::Postprocess)
         refreshConditionSymbols();
     return true;
 }
@@ -685,7 +686,7 @@ void MainWindow::onOpenFile() {
             QMessageBox::warning(this, tr("模型读取失败"), tr("读取期间inp文件发生变化或无法访问, 请重新选择."));
             continue;
         }
-        const auto built = vtkBuilder{}.build(readResult.model.mesh);
+        const auto built = vtkBuilder{}.build(readResult.model.mesh, readResult.model.kinematicCouplings);
         if (!built.success()) {
             QMessageBox::warning(this, tr("网格构建失败"), built.error);
             continue;

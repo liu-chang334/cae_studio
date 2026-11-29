@@ -2,6 +2,7 @@
 
 #include "ConditionSymbols.h"
 #include "ElasticResultFrame.h"
+#include "FEModel.h"
 #include "MeshData.h"
 #include "OutputRequest.h"
 
@@ -14,7 +15,6 @@
 
 class AnalysisProblemBuilder;
 struct AnalysisStep;
-struct FEModel;
 struct LinearStaticResult;
 
 struct vtkBuildResult {
@@ -25,6 +25,7 @@ struct vtkBuildResult {
 
 class vtkBuilder {
 public:
+    inline static constexpr char kinematicCouplingLinks[] = "KinematicCouplingLinks";
     inline static constexpr std::array nodalFieldNames{"Strain11", "Strain22", "Strain33", "Strain12", "Strain13", "Strain23",
                                                        "Stress11", "Stress22", "Stress33", "Stress12", "Stress13", "Stress23"};
     using NodalFieldValues = NodalStressStrainValues;
@@ -35,7 +36,7 @@ public:
      * @brief 从网格数据中构建vtk网格, 用于显示网格
      * @param mesh 网格数据
      */
-    vtkBuildResult build(const MeshData &mesh) const;
+    vtkBuildResult build(const MeshData &mesh, const std::vector<KinematicCoupling> &couplings = {}) const;
     static ConditionSymbols buildConditionSymbols(const FEModel &model, const AnalysisStep *step);
 
     /**
