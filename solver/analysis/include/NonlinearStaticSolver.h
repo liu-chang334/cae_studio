@@ -3,10 +3,13 @@
 #include "ElementStatesManager.h"
 #include <optional>
 
+class KinematicDofs;
+
 struct NonlinearStaticProblem {
     std::vector<AnalysisElement> elements;
     linalg::VectorX loads;
     std::vector<std::optional<double>> prescribedDisplacements;
+    std::shared_ptr<const KinematicDofs> kinematicDofs;
 };
 
 /// @brief 一次分析任务的持续状态. 跨solve调用保留已收敛的材料历史和载荷
@@ -16,6 +19,7 @@ public:
 
     /// @brief 单元状态与算法管理类
     ElementStatesManager elementStates;
+    std::shared_ptr<const KinematicDofs> kinematicDofs;
 
     linalg::VectorX displacements;
     linalg::VectorX appliedLoads;
@@ -33,6 +37,8 @@ struct NonlinearStaticOptions {
     double absoluteTolerance = 1e-8;
     std::size_t outputFrequency = 1;
     ResultFields fields{true, true, true, true};
+    linalg::MatrixStorage matrixStorage = linalg::MatrixStorage::Sparse;
+    linalg::SparseSolverMethod sparseMethod = linalg::SparseSolverMethod::EigenCholesky;
 };
 
 struct NonlinearStaticResult {

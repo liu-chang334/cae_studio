@@ -172,6 +172,10 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
             frame.displacements = result.displacements;
         if (fields.reaction)
             frame.reactions = reactions();
+        if (fields.rotation)
+            frame.rotations.assign(size, 0.0);
+        if (fields.reactionMoment)
+            frame.reactionMoments.assign(size, 0.0);
         result.frames.push_back(std::move(frame));
     };
 

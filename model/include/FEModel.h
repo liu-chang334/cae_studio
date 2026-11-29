@@ -33,6 +33,12 @@ struct AnalysisStep {
     OutputRequest output;
 };
 
+struct KinematicCoupling {
+    std::string name;
+    MeshId referenceNode = 0;
+    std::vector<MeshId> surfaceNodes;
+};
+
 /**
  * @brief 有限元模型数据
  * @details 包含网格数据, 集合信息, 材料数据, 载荷数据, 边界条件数据, 材料单元分配表
@@ -52,4 +58,5 @@ struct FEModel {
     std::optional<ExplicitDynamicsStep> explicitDynamicsStep;
     std::unordered_map<std::string, SmoothStepAmplitude> smoothStepAmplitudes;
     std::vector<AnalysisStep> steps;
+    std::vector<KinematicCoupling> kinematicCouplings;
 };

@@ -10,6 +10,7 @@ add_executable(AnalysisModelSmoke
     ../solver/analysis/src/ElementStatesManager.cpp
     ../solver/analysis/src/LinearStaticSolver.cpp
     ../solver/elements/src/C3D8Element.cpp
+    ../solver/elements/src/C3D10Element.cpp
     ../solver/materials/src/LinearElastic.cpp
 )
 
@@ -41,6 +42,7 @@ add_executable(ExplicitDynamicsSmoke
     ../solver/analysis/src/ExplicitDynamicsSolver.cpp
     ../solver/analysis/src/LinearStaticSolver.cpp
     ../solver/elements/src/C3D8Element.cpp
+    ../solver/elements/src/C3D10Element.cpp
     ../solver/materials/src/LinearElastic.cpp
 )
 target_include_directories(ExplicitDynamicsSmoke PRIVATE
@@ -68,6 +70,7 @@ add_executable(DisplacementResultSmoke
     ../solver/analysis/src/NonlinearStaticSolver.cpp
     ../solver/analysis/src/StepAnalysis.cpp
     ../solver/elements/src/C3D8Element.cpp
+    ../solver/elements/src/C3D10Element.cpp
     ../solver/materials/src/LinearElastic.cpp
 )
 target_include_directories(DisplacementResultSmoke PRIVATE

@@ -29,7 +29,6 @@ struct MeshNode {
 /**
  * @brief 网格单元
  * @details 网格单元包含单元ID、单元类型和拓扑节点ID
- * @note 目前单元类型仅支持Hex8
  */
 struct MeshElement {
     MeshId id;

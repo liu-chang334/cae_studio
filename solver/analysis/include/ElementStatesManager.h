@@ -3,6 +3,7 @@
 #include "AnalysisElement.h"
 #include "ElasticResultFrame.h"
 #include "OutputRequest.h"
+#include "SparseMatrix.h"
 
 /**
  * @brief 单元状态与算法管理类
@@ -21,10 +22,14 @@ public:
     void revert();
     // 从当前试算应力/算法切线组装，必须先调用 updateTrial。
     void assemble(linalg::VectorX &internalForces, linalg::MatrixX &tangent) const;
+    linalg::SparseMatrixX makeSparseTangent() const;
+    void assemble(linalg::VectorX &internalForces, linalg::SparseMatrixX &tangent) const;
     std::size_t dofCount() const { return dofCount_; }
     ElasticResultFrame snapshot(double time, const ResultFields &fields = {false, false, true, true}) const;
 
 private:
+    template <typename Matrix> void assembleTrialResponse(linalg::VectorX &internalForces, Matrix &tangent) const;
+
     // 按值持有定义，shared_ptr 保证单元与材料不依赖 builder 的生命周期。
     std::vector<AnalysisElement> elements_;
     std::size_t dofCount_;

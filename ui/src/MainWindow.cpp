@@ -510,9 +510,22 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
     }
     const auto *step = selectedStep();
     const auto *frame = selectedFrame();
-    if (workspace_ != Workspace::Postprocess || !step || !frame || !step->fields.material())
+    if (workspace_ != Workspace::Postprocess || !step || !frame)
         return;
     const auto point = static_cast<std::size_t>(it - nodes.begin());
+    const auto &couplings = currentModel_.kinematicCouplings;
+    if (std::any_of(couplings.begin(), couplings.end(), [nodeId](const auto &coupling) { return coupling.referenceNode == nodeId; })) {
+        const auto formatVector = [point](const linalg::VectorX &vector) {
+            return QStringLiteral("[%1, %2, %3]").arg(vector[3 * point], 0, 'g', 8)
+                .arg(vector[3 * point + 1], 0, 'g', 8).arg(vector[3 * point + 2], 0, 'g', 8);
+        };
+        if (step->fields.rotation)
+            appendLog(tr("参考点转角 UR %1").arg(formatVector(frame->nodal.rotations)));
+        if (step->fields.reactionMoment)
+            appendLog(tr("参考点反力矩 RM %1").arg(formatVector(frame->nodal.reactionMoments)));
+    }
+    if (!step->fields.material())
+        return;
     const auto &values = frame->material.nodes[point];
     if (std::isnan(values[step->fields.strain ? 0 : 6])) {
         appendLog(tr("该节点没有相邻单元的应变或应力结果。"));
@@ -910,20 +923,31 @@ void MainWindow::onSolve() {
         return;  // 如果是网格预览模式/正在求解/vtk网格为空/没有设置结果文件路径, 则不求解直接返回
     QString selectedMethod = currentModel_.analysisType == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("分析步");
     auto constraintMethod = LinearStaticConstraintMethod::Reduction;
+    auto matrixStorage = linalg::MatrixStorage::Sparse;
+    auto sparseMethod = linalg::SparseSolverMethod::EigenCholesky;
     const bool nonlinearStatic = currentModel_.analysisType == AnalysisType::Static &&
         std::any_of(currentModel_.materials.begin(), currentModel_.materials.end(),
                     [](const MaterialData &material) { return material.plasticity.has_value(); });
     if (nonlinearStatic) selectedMethod = tr("增量非线性静力 · Newton · 约化法");
-    if (currentModel_.analysisType == AnalysisType::Static && !nonlinearStatic) {
+    if (currentModel_.analysisType == AnalysisType::Static) {
         QDialog methodDialog(this);  // 局部对话框
-        methodDialog.setWindowTitle(tr("线性静力求解"));
+        methodDialog.setWindowTitle(nonlinearStatic ? tr("非线性静力求解") : tr("线性静力求解"));
         methodDialog.setMinimumWidth(300);
 
-        auto *methods = new QComboBox(&methodDialog);  // 下拉框,用于选择边界条件处理方法
-        methods->addItem(tr("约化法"), static_cast<int>(LinearStaticConstraintMethod::Reduction));
-        methods->addItem(tr("乘大数法"), static_cast<int>(LinearStaticConstraintMethod::Penalty));
-        auto *form = new QFormLayout();  // 创建表单布局
-        form->addRow(tr("边界条件处理方法"), methods);  // 向表单添加1行 标签+下拉选项
+        auto *form = new QFormLayout();
+        QComboBox *methods = nullptr;
+        if (!nonlinearStatic) {
+            methods = new QComboBox(&methodDialog);
+            methods->addItem(tr("约化法"), static_cast<int>(LinearStaticConstraintMethod::Reduction));
+            methods->addItem(tr("乘大数法"), static_cast<int>(LinearStaticConstraintMethod::Penalty));
+            form->addRow(tr("边界条件处理方法"), methods);
+        }
+        enum class SolverChoice { EigenSparse, NativeSparse, Dense };
+        auto *solvers = new QComboBox(&methodDialog);
+        solvers->addItem(tr("稀疏矩阵 · Eigen Cholesky"), static_cast<int>(SolverChoice::EigenSparse));
+        solvers->addItem(tr("稀疏矩阵 · 自编 PCG"), static_cast<int>(SolverChoice::NativeSparse));
+        solvers->addItem(tr("稠密矩阵 · Cholesky"), static_cast<int>(SolverChoice::Dense));
+        form->addRow(tr("矩阵求解器"), solvers);
 
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &methodDialog);
         connect(buttons, &QDialogButtonBox::accepted, &methodDialog, &QDialog::accept);  // 点击确定->按钮组发出accepted信号
@@ -935,8 +959,16 @@ void MainWindow::onSolve() {
         methodDialog.adjustSize();
         if (methodDialog.exec() != QDialog::Accepted)
             return;
-        selectedMethod = methods->currentText();
-        constraintMethod = static_cast<LinearStaticConstraintMethod>(methods->currentData().toInt());
+        if (methods) {
+            selectedMethod = methods->currentText();
+            constraintMethod = static_cast<LinearStaticConstraintMethod>(methods->currentData().toInt());
+        }
+        const auto solver = static_cast<SolverChoice>(solvers->currentData().toInt());
+        if (solver == SolverChoice::Dense)
+            matrixStorage = linalg::MatrixStorage::Dense;
+        else if (solver == SolverChoice::NativeSparse)
+            sparseMethod = linalg::SparseSolverMethod::NativePcg;
+        selectedMethod += QStringLiteral(" · ") + solvers->currentText();
     }
 
     QString error;
@@ -968,9 +1000,9 @@ void MainWindow::onSolve() {
     });
 
     watcher->setFuture(QtConcurrent::run([model = currentModel_, outputPath = resultFilePath_, inputHash = inputFingerprint_,
-                                          constraintMethod]() -> QString {
+                                          constraintMethod, matrixStorage, sparseMethod]() -> QString {
         try {
-            const auto steps = solveSteps(model, constraintMethod);
+            const auto steps = solveSteps(model, constraintMethod, matrixStorage, sparseMethod);
             QString error;
             if (!StepResultIO::save(outputPath, model.mesh, steps, inputHash, error))
                 return error;

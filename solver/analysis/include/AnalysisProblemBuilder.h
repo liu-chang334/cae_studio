@@ -29,7 +29,7 @@ public:
     const std::vector<std::optional<double>> &prescribedDisplacements() const { return prescribedDisplacements_; }
 
     /// @brief 全量格式线弹性静力
-    RawLinearSystem buildLinearStaticSystem() const;
+    RawLinearSystem buildLinearStaticSystem(linalg::MatrixStorage storage = linalg::MatrixStorage::Sparse) const;
     NonlinearStaticProblem buildNonlinearStaticProblem() const;
     ExplicitDynamicsProblem buildExplicitDynamicsProblem() const;
 
@@ -108,7 +108,6 @@ private:
 
     std::vector<std::size_t> elementDofs(const SolidElement3D &element) const;
     std::vector<AnalysisElement> analysisElements() const;
-    linalg::MatrixX assembleElasticStiffness(const std::vector<AnalysisElement> &elements) const;
 
 private:
     /**
@@ -116,6 +115,7 @@ private:
      * @details 包含所有添加的单元实体
      */
     std::vector<Entry> elements_;
+    std::shared_ptr<const KinematicDofs> kinematicDofs_;
 
     /**
      * @brief 节点源id->0-based节点索引的映射

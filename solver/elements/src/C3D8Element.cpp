@@ -73,28 +73,6 @@ linalg::Matrix<3, 8> C3D8Element::computeShapeGradientsGlobal(const linalg::Matr
     return globalGradients;
 }
 
-linalg::Matrix<6, 24> C3D8Element::computeB(const linalg::Matrix<3, 8> &globalGradients) {
-    linalg::Matrix<6, 24> B{};
-    for (int node = 0; node < 8; ++node) {
-        const int col = 3 * node;
-        const double dNdx = globalGradients[0][node];
-        const double dNdy = globalGradients[1][node];
-        const double dNdz = globalGradients[2][node];
-        // 正应变
-        B[0][col] = dNdx;
-        B[1][col + 1] = dNdy;
-        B[2][col + 2] = dNdz;
-        // 工程剪应变
-        B[3][col] = dNdy;
-        B[3][col + 1] = dNdx;
-        B[4][col] = dNdz;
-        B[4][col + 2] = dNdx;
-        B[5][col + 1] = dNdz;
-        B[5][col + 2] = dNdy;
-    }
-    return B;
-}
-
 linalg::Matrix<6, 24> C3D8Element::computeVolumetricB(const linalg::Matrix<6, 24> &B) {
     linalg::Matrix<6, 24> Bvol{};
     for (int col = 0; col < 24; ++col) {

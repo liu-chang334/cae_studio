@@ -28,6 +28,8 @@ struct LinearStaticResult {
     linalg::VectorX displacements;  // 位移
     linalg::VectorX reactions;  // 支反力
     std::optional<ElasticResultFrame> elasticFrame;
+    linalg::VectorX rotations;
+    linalg::VectorX reactionMoments;
 };
 
 /**
@@ -45,7 +47,8 @@ public:
     const LinearStaticResult &solve(const RawLinearSystem &system,
                                     LinearStaticAlgorithm algorithm = LinearStaticAlgorithm::Cholesky,
                                     LinearStaticConstraintMethod constraintMethod = LinearStaticConstraintMethod::Reduction,
-                                    const ResultFields &fields = {true, true, true, true});
+                                    const ResultFields &fields = {true, true, true, true},
+                                    linalg::SparseSolverMethod sparseMethod = linalg::SparseSolverMethod::EigenCholesky);
 
     /**
      * @brief 返回求解结果的引用
@@ -53,6 +56,9 @@ public:
     const std::optional<LinearStaticResult> &result() const noexcept { return result_; }
 
 private:
+    struct SparseFactorization;
+    std::shared_ptr<const SparseFactorization> sparseFactorization_;
+
     /**
      * @brief 线性静力求解结果
      */

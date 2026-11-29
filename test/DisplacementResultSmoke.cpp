@@ -1,5 +1,6 @@
 #include "AbaqusInpReader.h"
 #include "AnalysisProblemBuilder.h"
+#include "C3D10Element.h"
 #include "DisplacementResultIO.h"
 #include "ElasticResultIO.h"
 #include "FEModel.h"
@@ -14,6 +15,7 @@
 
 #include <vtkCellData.h>
 #include <vtkCellArray.h>
+#include <vtkCellType.h>
 #include <vtkDataArray.h>
 #include <vtkDoubleArray.h>
 #include <vtkActor2DCollection.h>
@@ -283,6 +285,308 @@ void checkNodalResults() {
            "An incomplete integration-point CSV was accepted");
 }
 
+void checkC3D10() {
+    QTemporaryDir directory;
+    expect(directory.isValid(), "Could not create C3D10 test directory");
+    QFile input(directory.filePath(QStringLiteral("tetrahedron.inp")));
+    expect(input.open(QIODevice::WriteOnly), "Could not create C3D10 input");
+    const QByteArray deck = R"inp(*Node
+1, 0, 0, 0
+2, 1, 0, 0
+3, 0, 1, 0
+4, 0, 0, 1
+5, 0.5, 0, 0
+6, 0.5, 0.5, 0
+7, 0, 0.5, 0
+8, 0, 0, 0.5
+9, 0.5, 0, 0.5
+10, 0, 0.5, 0.5
+*Element, type=C3D10, elset=Body
+42, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+*Nset, nset=All
+1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+*Nset, nset=Base
+1, 2, 3, 5, 6, 7
+*Nset, nset=Middle
+8, 9, 10
+*Material, name=Solid
+*Elastic
+1000, 0.25
+*Density
+6
+*Solid Section, elset=Body, material=Solid
+*Boundary
+All, 1, 2
+Base, 3, 3
+Middle, 3, 3, 0.0025
+*Step, name=Quadratic
+*Static
+*Cload
+4, 3, 0.6
+*Output, field
+*Node Output
+U, RF
+*Element Output
+S, E
+*End Step
+)inp";
+    expect(input.write(deck) == deck.size(), "Could not write C3D10 input");
+    input.close();
+    const auto read = AbaqusInpReader{}.read(input.fileName().toStdWString());
+    if (!read.success())
+        throw std::runtime_error("C3D10 import failed: " + read.error);
+    const auto &model = read.model;
+    const auto &mesh = model.mesh;
+    const auto near = [](double value, double expected) { return std::abs(value - expected) < 1e-9; };
+    const AnalysisProblemBuilder analysis(model);
+    const auto &element = dynamic_cast<const C3D10Element &>(analysis.element(1));
+    const auto ke = element.computeElasticStiffness();
+    expect(ke.rows() == 30 && ke.cols() == 30 && near(ke(0, 0), 200.0) && near(element.volume(), 1.0 / 6.0),
+           "C3D10 stiffness or volume did not match the unit tetrahedron");
+    for (std::size_t row = 0; row < ke.rows(); ++row)
+        for (std::size_t col = 0; col < ke.cols(); ++col)
+            expect(near(ke(row, col), ke(col, row)), "C3D10 stiffness was not symmetric");
+
+    const auto results = solveSteps(model, LinearStaticConstraintMethod::Reduction);
+    const auto &frame = results.at(0).frames.at(0);
+    const auto &points = frame.material.integrationPoints.at(0);
+    const auto freeDof = analysis.globalDofIndex(4, 3);
+    expect(near(frame.nodal.displacements.at(freeDof), 0.01) && points.size() == 4 &&
+               frame.material.nodes.size() == 10,
+           "C3D10 static solution did not reproduce u_z = 0.01 z^2");
+    double reactionZ = 0.0;
+    for (std::size_t node = 0; node < mesh.nodes.size(); ++node) {
+        const double z = mesh.nodes[node].coordinates[2];
+        const auto &fields = frame.material.nodes[node];
+        reactionZ += frame.nodal.reactions.at(3 * node + 2);
+        expect(near(fields[2], 0.02 * z) && near(fields[8], 24.0 * z), "C3D10 nodal E33 or S33 was incorrect");
+    }
+    const double gaussNear = (5.0 + 3.0 * std::sqrt(5.0)) / 20.0;
+    expect(near(points[3].strain[2], 0.02 * gaussNear) && near(reactionZ, -0.6),
+           "C3D10 integration point or reaction was incorrect");
+
+    const auto grid = vtkBuilder{}.build(mesh);
+    expect(grid.success() && grid.grid->GetCellType(0) == VTK_QUADRATIC_TETRA &&
+               vtkBuilder::setNodalFields(grid.grid, frame.material.nodes, results[0].fields),
+           "C3D10 results could not populate the quadratic tetrahedron for display");
+    QString error;
+    const auto fingerprint = DisplacementResultIO::fingerprint(input.fileName(), error);
+    const auto resultPath = directory.filePath(QStringLiteral("tetrahedron.results"));
+    expect(StepResultIO::save(resultPath, mesh, results, fingerprint, error), "Could not save C3D10 step results");
+    const auto reloaded = StepResultIO::load(resultPath, mesh, fingerprint, error);
+    expect(reloaded.size() == 1 && reloaded[0].frames[0].material.integrationPoints[0].size() == 4 &&
+               reloaded[0].frames[0].material.nodes == frame.material.nodes,
+           "C3D10 step results did not round-trip");
+    const auto csv = ElasticResultPaths::forDisplacement(directory.filePath(QStringLiteral("tetrahedron.displacement.csv")));
+    expect(ElasticResultIO::save(csv, mesh, {frame.material}, fingerprint, error) &&
+               ElasticResultIO::loadIntegrationPoints(csv, mesh.elements[0], {frame.nodal}, 0, fingerprint, error).size() == 4,
+           "C3D10 integration-point CSV did not round-trip");
+
+    auto nonlinear = model;
+    nonlinear.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
+    const auto nonlinearResults = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
+    expect(near(nonlinearResults.at(0).frames.back().nodal.displacements.at(freeDof), 0.01),
+           "C3D10 incremental solution did not reproduce the elastic response below yield");
+    nonlinear.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
+    const auto plasticResults = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
+    const auto &plasticFrame = plasticResults.at(0).frames.back();
+    const auto &plasticStress = plasticFrame.material.integrationPoints.at(0).at(3).stress;
+    expect(plasticFrame.nodal.displacements.at(freeDof) > 0.01 && plasticStress[2] - plasticStress[0] > 5.0,
+           "C3D10 incremental solution did not capture yielding and hardening");
+    const auto densePlastic = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction, linalg::MatrixStorage::Dense);
+    const auto &densePlasticFrame = densePlastic.at(0).frames.back();
+    for (std::size_t dof = 0; dof < plasticFrame.nodal.displacements.size(); ++dof)
+        expect(near(densePlasticFrame.nodal.displacements[dof], plasticFrame.nodal.displacements[dof]) &&
+                   near(densePlasticFrame.nodal.reactions[dof], plasticFrame.nodal.reactions[dof]),
+               "C3D10 sparse and dense plastic responses disagree");
+
+    auto dynamics = model;
+    dynamics.analysisType = dynamics.steps[0].type = AnalysisType::ExplicitDynamics;
+    dynamics.steps[0].explicitDynamics = ExplicitDynamicsStep{0.001, 0.0001};
+    const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
+    for (std::size_t dof = 0; dof < mass.size(); ++dof)
+        expect(near(mass[dof], dof < 12 ? 1.0 / 36.0 : 4.0 / 27.0), "C3D10 diagonal mass was incorrect");
+    const auto dynamicResults = solveSteps(dynamics, LinearStaticConstraintMethod::Reduction);
+    const auto &last = dynamicResults.at(0).frames.back();
+    expect(near(last.nodal.time, 0.001) && last.nodal.displacements.at(freeDof) > 0.0 &&
+               last.material.integrationPoints.at(0).size() == 4,
+           "C3D10 explicit dynamics did not advance the solution and recover the material state");
+
+    // 二次几何映射的雅可比行列式为 (1 + r)(1 + s)(1 + t)。
+    auto curved = model;
+    for (auto &node : curved.mesh.nodes)
+        for (double &coordinate : node.coordinates)
+            coordinate *= 1.0 + 0.5 * coordinate;
+    const AnalysisProblemBuilder curvedAnalysis(curved);
+    const auto &curvedElement = dynamic_cast<const C3D10Element &>(curvedAnalysis.element(1));
+    expect(near(curvedElement.volume(), 229.0 / 720.0), "C3D10 volume did not account for curved geometry");
+    linalg::VectorX affineDisplacement(30);
+    for (std::size_t node = 0; node < curved.mesh.nodes.size(); ++node) {
+        const auto &[x, y, z] = curved.mesh.nodes[node].coordinates;
+        affineDisplacement[3 * node] = 0.02 * x + 0.03 * y;
+        affineDisplacement[3 * node + 1] = -0.01 * z;
+        affineDisplacement[3 * node + 2] = 0.04 * x;
+    }
+    auto state = curvedElement.createState();
+    curvedElement.updateTrialState(affineDisplacement, 0.0, state, true);
+    const linalg::Vector<6> expectedStrain{0.02, 0, 0, 0.03, 0.04, -0.01};
+    for (const auto &point : state.trial)
+        for (std::size_t component = 0; component < expectedStrain.size(); ++component)
+            expect(near(point.fields.strain[component], expectedStrain[component]), "C3D10 curved element failed the affine strain check");
+
+    for (auto &node : curved.mesh.nodes)
+        node.coordinates[0] *= -1.0;
+    bool rejected = false;
+    try {
+        const AnalysisProblemBuilder inverted(curved);
+    } catch (const std::domain_error &) {
+        rejected = true;
+    }
+    expect(rejected, "C3D10 accepted an inverted element");
+}
+
+void checkKinematicCoupling() {
+    QTemporaryDir directory;
+    expect(directory.isValid(), "Could not create coupling test directory");
+    QFile input(directory.filePath(QStringLiteral("coupled.inp")));
+    expect(input.open(QIODevice::WriteOnly), "Could not create coupling input");
+    const QByteArray deck = R"inp(*Node
+1, 0, 0, 0
+2, 1, 0, 0
+3, 1, 1, 0
+4, 0, 1, 0
+5, 0, 0, 1
+6, 1, 0, 1
+7, 1, 1, 1
+8, 0, 1, 1
+9, 1, 0.5, 0.5
+*Element, type=C3D8, elset=Body
+42, 1, 2, 3, 4, 5, 6, 7, 8
+*Nset, nset=Base
+1, 4, 5, 8
+*Nset, nset=Face
+2, 3, 6, 7
+*Surface, type=NODE, name=End
+Face, 1.
+*Coupling, constraint name=EndPlate, ref node=9, surface=End
+*Kinematic
+1, 6
+*Material, name=Solid
+*Elastic
+1000, 0.25
+*Solid Section, elset=Body, material=Solid
+*Boundary
+Base, 1, 3
+9, 1, 5
+*Step, name=Displacement
+*Static
+*Boundary
+9, 6, 6, 0.01
+*Cload
+2, 1, 2
+*Output, field
+*Node Output
+U, RF, UR, RM
+*Element Output
+S, E
+*End Step
+*Step, name=Moment
+*Static
+*Boundary, op=NEW
+Base, 1, 3
+9, 1, 5
+*Cload
+9, 6, 4
+*End Step
+)inp";
+    expect(input.write(deck) == deck.size(), "Could not write coupling input");
+    input.close();
+    const auto read = AbaqusInpReader{}.read(input.fileName().toStdWString());
+    if (!read.success())
+        throw std::runtime_error("Kinematic coupling import failed: " + read.error);
+    const auto &model = read.model;
+    expect(model.kinematicCouplings.size() == 1 && model.kinematicCouplings[0].referenceNode == 9 &&
+               model.kinematicCouplings[0].surfaceNodes == std::vector<MeshId>{2, 3, 6, 7},
+           "Kinematic coupling could not resolve its surface or reference node");
+    const AnalysisProblemBuilder analysis(model);
+    const auto ke = analysis.element(1).computeElasticStiffness();
+    linalg::VectorX unitRotation(3 * model.mesh.nodes.size(), 0.0);
+    for (std::size_t node = 0; node < model.mesh.nodes.size(); ++node) {
+        const auto &point = model.mesh.nodes[node].coordinates;
+        if (point[0] == 1.0)
+            unitRotation[3 * node] = 0.5 - point[1];
+    }
+    double rotationalStiffness = 0.0;
+    double forceAtReference = -2.0;
+    for (std::size_t row = 0; row < ke.rows(); ++row) {
+        double force = 0.0;
+        for (std::size_t col = 0; col < ke.cols(); ++col)
+            force += ke(row, col) * unitRotation[col];
+        rotationalStiffness += unitRotation[row] * force;
+        if (unitRotation[row] != 0.0)
+            forceAtReference += 0.01 * force;
+    }
+
+    const auto eigen = solveSteps(model, LinearStaticConstraintMethod::Reduction);
+    const auto &imposed = eigen.at(0).frames.at(0).nodal;
+    const auto &loaded = eigen.at(1).frames.at(0).nodal;
+    const auto near = [](double actual, double expected) { return std::abs(actual - expected) < 1e-9; };
+    expect(near(imposed.rotations.at(26), 0.01) && near(imposed.reactionMoments.at(26), 0.01 * rotationalStiffness - 1.0) &&
+               near(imposed.reactions.at(24), forceAtReference),
+           "Coupled prescribed rotation or reference reactions did not match the element stiffness");
+    expect(near(loaded.rotations.at(26), 5.0 / rotationalStiffness) && near(loaded.reactionMoments.at(26), 0.0),
+           "Coupled surface force and reference moment did not drive the released rotational DOF");
+    for (const auto *frame : {&imposed, &loaded}) {
+        for (std::size_t dof = 0; dof < unitRotation.size(); ++dof)
+            expect(near(frame->displacements.at(dof), unitRotation[dof] * frame->rotations.at(26)),
+                   "Coupled surface failed to follow the rigid motion of its reference node");
+        expect(frame->reactions[3] == 0.0 && frame->reactionMoments[5] == 0.0,
+               "Transferred support reactions should be reported at the reference node");
+    }
+    const auto compare = [&](const auto &expected, const auto &actual) {
+        for (std::size_t step = 0; step < expected.size(); ++step) {
+            const auto &reference = expected[step].frames.back().nodal;
+            const auto &frame = actual.at(step).frames.back().nodal;
+            for (std::size_t dof = 0; dof < reference.displacements.size(); ++dof)
+                expect(near(reference.displacements[dof], frame.displacements[dof]) && near(reference.reactions[dof], frame.reactions[dof]) &&
+                           near(reference.rotations[dof], frame.rotations[dof]) &&
+                           near(reference.reactionMoments[dof], frame.reactionMoments[dof]),
+                       "Coupled results differed between solvers");
+        }
+    };
+    for (const auto method : {LinearStaticConstraintMethod::Reduction, LinearStaticConstraintMethod::Penalty}) {
+        const auto dense = solveSteps(model, method, linalg::MatrixStorage::Dense);
+        const auto native = solveSteps(model, method, linalg::MatrixStorage::Sparse, linalg::SparseSolverMethod::NativePcg);
+        compare(dense, native);
+        if (method == LinearStaticConstraintMethod::Reduction)
+            compare(dense, eigen);
+    }
+    auto nonlinear = model;
+    nonlinear.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
+    const auto incremental = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction, linalg::MatrixStorage::Sparse,
+                                        linalg::SparseSolverMethod::NativePcg);
+    compare(eigen, incremental);
+
+    QString error;
+    const auto hash = DisplacementResultIO::fingerprint(input.fileName(), error);
+    const auto resultPath = directory.filePath(QStringLiteral("coupled.results"));
+    expect(StepResultIO::save(resultPath, model.mesh, eigen, hash, error), "Could not save rotational results");
+    const auto reloaded = StepResultIO::load(resultPath, model.mesh, hash, error);
+    expect(reloaded.size() == eigen.size() && reloaded[0].fields.rotation && reloaded[0].fields.reactionMoment,
+           "The reloaded results lost UR or RM");
+    compare(eigen, reloaded);
+
+    auto invalid = model;
+    invalid.steps.front().boundaries.push_back({MeshId{2}, 1, 0.0});
+    bool rejected = false;
+    try {
+        solveSteps(invalid, LinearStaticConstraintMethod::Reduction);
+    } catch (const std::runtime_error &failure) {
+        rejected = std::string(failure.what()).find("coupled surface node") != std::string::npos;
+    }
+    expect(rejected, "A duplicate displacement constraint on a coupled surface was silently accepted");
+}
+
 void checkStepResults(const std::filesystem::path &beamPath) {
     const AbaqusInpReader reader;
     const auto beam = reader.read(beamPath);
@@ -293,7 +597,12 @@ void checkStepResults(const std::filesystem::path &beamPath) {
                beamSteps.front().name == "MODES" && beamSteps.front().output.fields.displacement &&
                beamSteps.back().name == "LOAD_SPAN_RIGHT" && beamSteps.back().boundaries.size() == 7 &&
                beamSteps.back().output.fields.displacement && beamSteps.back().output.fields.reaction &&
-               beamSteps.back().output.fields.strain && beamSteps.back().output.fields.stress,
+               beamSteps.back().output.fields.strain && beamSteps.back().output.fields.stress &&
+               beamSteps.back().output.fields.reactionMoment && beam.model.kinematicCouplings.size() == 2 &&
+               beam.model.kinematicCouplings[0].referenceNode == 71256 &&
+               beam.model.kinematicCouplings[1].referenceNode == 71257 &&
+               beam.model.kinematicCouplings[0].surfaceNodes.size() == beam.model.nodeSets.at("LEFT_FACE").size() &&
+               beam.model.kinematicCouplings[1].surfaceNodes.size() == beam.model.nodeSets.at("RIGHT_FACE").size(),
            "Beam step, boundary or output data did not import");
 
     QTemporaryDir directory;
@@ -630,6 +939,8 @@ int main(int argc, char **argv) {
     try {
         checkResults();
         checkNodalResults();
+        checkC3D10();
+        checkKinematicCoupling();
         if (argc > 1)
             checkStepResults(argv[1]);
         std::cout << "Displacement result smoke test passed\n";

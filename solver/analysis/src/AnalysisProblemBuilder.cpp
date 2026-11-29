@@ -1,8 +1,11 @@
 #include "AnalysisProblemBuilder.h"
+#include "C3D10Element.h"
 #include "C3D8Element.h"
 #include "FEModel.h"
+#include "KinematicDofs.h"
 #include "LinearElastic.h"
 #include "MisesPlasticity.h"
+#include "StiffnessAssembly.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -90,7 +93,8 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
         if (!elementIds.insert(record.id).second)  // 检查单元id是否重复
             throw std::invalid_argument("Duplicate element ID: " + std::to_string(record.id));
         switch (record.formulation) {
-        case ElementFormulation::C3D8: {
+        case ElementFormulation::C3D8:
+        case ElementFormulation::C3D10: {
             std::vector<MeshNode> nodes;
             nodes.reserve(record.nodeIds.size());
             for (MeshId nodeId : record.nodeIds) {
@@ -103,8 +107,10 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
             std::shared_ptr<const Material3D> material = resolveMaterial(record.id, model, materialsByName, materialCache);
             // 06. 创建计算单元
             try {
-                std::unique_ptr<SolidElement3D> element = std::make_unique<C3D8Element>(std::move(nodes), std::move(material));
-                addElement(std::move(element), record.id);
+                if (record.formulation == ElementFormulation::C3D8)
+                    addElement(std::make_unique<C3D8Element>(std::move(nodes), std::move(material)), record.id);
+                else
+                    addElement(std::make_unique<C3D10Element>(std::move(nodes), std::move(material)), record.id);
             } catch (const std::domain_error &error) {
                 throw std::domain_error(label + ": " + error.what());
             }
@@ -118,6 +124,8 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
             throw std::invalid_argument(label + " has an unsupported formulation");
         }
     }
+    if (!model.kinematicCouplings.empty())
+        kinematicDofs_ = std::make_shared<const KinematicDofs>(model.mesh, model.kinematicCouplings, nodeIndexById_);
     initializeNodalConditions(model, model.loads, model.boundaries);
 }
 
@@ -128,8 +136,11 @@ void AnalysisProblemBuilder::setStepConditions(const FEModel &model, const Analy
 
 void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, const std::vector<NodalLoad> &loads,
                                                         const std::vector<NodalBoundary> &boundaries) {
-    forceVector_.assign(globalDofCount(), 0.0);
-    prescribedDisplacements_.assign(globalDofCount(), std::nullopt);
+    if (kinematicDofs_ && analysisType_ == AnalysisType::ExplicitDynamics)
+        throw std::invalid_argument("Kinematic coupling is currently supported for static analysis only");
+    const auto size = kinematicDofs_ ? kinematicDofs_->independentSize() : globalDofCount();
+    forceVector_.assign(size, 0.0);
+    prescribedDisplacements_.assign(size, std::nullopt);
     timeDependentLoads_.clear();
     std::unordered_map<std::string, std::size_t> amplitudeLoadIndices;
     for (const auto &load : loads) {
@@ -151,17 +162,31 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, con
         forEachTargetNode(model.nodeSets, load.target, [&](MeshId nodeId) {
             if (!loadedNodes.insert(nodeId).second)
                 return;
-            const auto dof = globalDofIndex(nodeId, load.degreeOfFreedom);
-            auto &force = (*forces)[dof];
-            force += load.magnitude;
+            if (kinematicDofs_) {
+                const auto node = globalDofIndex(nodeId, 1) / 3;
+                if (load.degreeOfFreedom < 1 || load.degreeOfFreedom > NodalBoundary::dofCount ||
+                    (load.degreeOfFreedom > 3 && !kinematicDofs_->isReference(node)))
+                    throw std::invalid_argument("A rotational load requires a kinematic reference node");
+                kinematicDofs_->addLoad(*forces, node, load.degreeOfFreedom, load.magnitude);
+            } else {
+                (*forces)[globalDofIndex(nodeId, load.degreeOfFreedom)] += load.magnitude;
+            }
         });
     }
     for (const auto &boundary : boundaries) {
-        if (boundary.degreeOfFreedom > NodalBoundary::translationDofCount && boundary.degreeOfFreedom <= NodalBoundary::dofCount)
+        if (!kinematicDofs_ && boundary.degreeOfFreedom > 3 && boundary.degreeOfFreedom <= NodalBoundary::dofCount)
             continue;
         if (!std::isfinite(boundary.displacement))
             throw std::invalid_argument("Prescribed displacement must be finite");
         forEachTargetNode(model.nodeSets, boundary.target, [&](MeshId nodeId) {
+            if (kinematicDofs_) {
+                const auto node = globalDofIndex(nodeId, 1) / 3;
+                if (boundary.degreeOfFreedom < 1 || boundary.degreeOfFreedom > NodalBoundary::dofCount)
+                    throw std::invalid_argument("Invalid prescribed degree of freedom");
+                if (boundary.degreeOfFreedom <= 3 || kinematicDofs_->isReference(node))
+                    kinematicDofs_->prescribe(prescribedDisplacements_, node, boundary.degreeOfFreedom, boundary.displacement);
+                return;
+            }
             const auto dof = globalDofIndex(nodeId, boundary.degreeOfFreedom);
             auto &prescribed = prescribedDisplacements_[dof];
             if (prescribed.has_value() && *prescribed != boundary.displacement)
@@ -192,33 +217,35 @@ std::vector<AnalysisElement> AnalysisProblemBuilder::analysisElements() const {
     return elements;
 }
 
-linalg::MatrixX AnalysisProblemBuilder::assembleElasticStiffness(const std::vector<AnalysisElement> &elements) const {
-    const auto n = globalDofCount();
-    linalg::MatrixX K(n, n);  // TODO: 目前使用稠密矩阵, 后续可以考虑使用稀疏矩阵
-    for (const auto &entry : elements) {
-        const auto &dofs = entry.globalDofs;
-        const auto ke = entry.element->computeElasticStiffness();
-        for (std::size_t i = 0; i < dofs.size(); ++i) {
-            for (std::size_t j = 0; j < dofs.size(); ++j)
-                K(dofs[i], dofs[j]) += ke(i, j);
-        }
-    }
-    return K;
-}
-
-RawLinearSystem AnalysisProblemBuilder::buildLinearStaticSystem() const {
+RawLinearSystem AnalysisProblemBuilder::buildLinearStaticSystem(linalg::MatrixStorage storage) const {
     if (hasPlasticity_)
         throw std::invalid_argument("Plastic materials require incremental nonlinear static analysis");
     if (analysisType_ != AnalysisType::Static)
         throw std::invalid_argument("Linear static assembly requires a static analysis step");
     auto elements = analysisElements();
-    return {assembleElasticStiffness(elements), forceVector_, prescribedDisplacements_, std::move(elements)};
+    const auto assemble = [&elements](auto &stiffness) {
+        for (const auto &entry : elements)
+            addElementStiffness(stiffness, entry.element->computeElasticStiffness(), entry.globalDofs);
+    };
+    if (storage == linalg::MatrixStorage::Dense) {
+        linalg::MatrixX stiffness(globalDofCount(), globalDofCount());
+        assemble(stiffness);
+        if (kinematicDofs_)
+            stiffness = kinematicDofs_->projectStiffness(stiffness);
+        return {std::move(stiffness), forceVector_, prescribedDisplacements_, std::move(elements), kinematicDofs_};
+    }
+    auto stiffness = makeStiffnessPattern(globalDofCount(), elements);
+    assemble(stiffness);
+    if (kinematicDofs_)
+        stiffness = kinematicDofs_->projectStiffness(stiffness);
+    return {std::make_shared<const linalg::SparseMatrixX>(std::move(stiffness)), forceVector_, prescribedDisplacements_,
+            std::move(elements), kinematicDofs_};
 }
 
 NonlinearStaticProblem AnalysisProblemBuilder::buildNonlinearStaticProblem() const {
     if (analysisType_ != AnalysisType::Static || elements_.empty())
         throw std::invalid_argument("Nonlinear static analysis requires a static step and elements");
-    return {analysisElements(), forceVector_, prescribedDisplacements_};
+    return {analysisElements(), forceVector_, prescribedDisplacements_, kinematicDofs_};
 }
 
 ExplicitDynamicsProblem AnalysisProblemBuilder::buildExplicitDynamicsProblem() const {

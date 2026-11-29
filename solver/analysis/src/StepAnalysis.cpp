@@ -7,7 +7,8 @@
 #include <algorithm>
 #include <stdexcept>
 
-std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod) {
+std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod, linalg::MatrixStorage storage,
+                                  linalg::SparseSolverMethod sparseMethod) {
     AnalysisStep implicitStep;
     implicitStep.name = "Step-1";
     implicitStep.type = model.analysisType;
@@ -34,6 +35,7 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
 
     AnalysisProblemBuilder builder(model);
     std::optional<RawLinearSystem> linearSystem;
+    LinearStaticSolver linearSolver;
     std::optional<AnalysisContext> nonlinearContext;
     std::vector<StepResult> results;
     for (auto step = first; step != last; ++step) {
@@ -65,6 +67,8 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                     nonlinearContext.emplace(builder.buildNonlinearStaticProblem());
                 const double startTime = nonlinearContext->time;
                 NonlinearStaticOptions options;
+                options.matrixStorage = storage;
+                options.sparseMethod = sparseMethod;
                 options.duration = step->duration;
                 if (step->initialIncrement)
                     options.initialIncrement = std::min(1.0, *step->initialIncrement / step->duration);
@@ -79,19 +83,21 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                 appendHistory(solution.frames, solution.materialFrames, startTime);
             } else {
                 if (!linearSystem) {
-                    linearSystem = builder.buildLinearStaticSystem();
+                    linearSystem = builder.buildLinearStaticSystem(storage);
                 } else {
                     linearSystem->originalRhs = builder.nodalForces();
                     linearSystem->prescribedValues = builder.prescribedDisplacements();
                 }
-                LinearStaticSolver solver;
-                const auto &solution = solver.solve(*linearSystem, LinearStaticAlgorithm::Cholesky, constraintMethod, fields);
+                const auto &solution = linearSolver.solve(*linearSystem, LinearStaticAlgorithm::Cholesky, constraintMethod, fields,
+                                                          sparseMethod);
                 if (fields.any()) {
                     auto &frame = result.frames.emplace_back();
                     frame.nodal.time = step->perturbation ? 0.0 : step->duration;
                     if (fields.displacement)
                         frame.nodal.displacements = solution.displacements;
                     frame.nodal.reactions = solution.reactions;
+                    frame.nodal.rotations = solution.rotations;
+                    frame.nodal.reactionMoments = solution.reactionMoments;
                     if (solution.elasticFrame) {
                         frame.material = *solution.elasticFrame;
                         frame.material.time = frame.nodal.time;

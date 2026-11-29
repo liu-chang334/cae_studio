@@ -20,4 +20,6 @@ struct StepResult {
     std::vector<FieldResultFrame> frames;
 };
 
-std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod);
+std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod,
+                                  linalg::MatrixStorage storage = linalg::MatrixStorage::Sparse,
+                                  linalg::SparseSolverMethod sparseMethod = linalg::SparseSolverMethod::EigenCholesky);

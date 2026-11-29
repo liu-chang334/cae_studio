@@ -105,14 +105,6 @@ private:
                                                             const linalg::Matrix<3, 3> &jacobian);
 
     /**
-     * @brief 计算应变矩阵B
-     * @param globalGradients 形函数对物理坐标的导数矩阵
-     * @return 当前积分点处的应变矩阵B
-     * @details 静态方法, 可不实例化调用
-     */
-    static linalg::Matrix<6, 24> computeB(const linalg::Matrix<3, 8> &globalGradients);
-
-    /**
      * @brief 计算应变矩阵B的体积部分
      */
     static linalg::Matrix<6, 24> computeVolumetricB(const linalg::Matrix<6, 24> &B);

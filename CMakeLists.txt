@@ -37,15 +37,17 @@ find_package(VTK CONFIG REQUIRED COMPONENTS
   InteractionWidgets
   RenderingAnnotation
   RenderingLabel
+  eigen
 )
 message(STATUS "Qt6_DIR: ${Qt6_DIR}")
 message(STATUS "VTK_DIR: ${VTK_DIR}")
 
 # 将公共矩阵运算编译成静态库
-add_library(CAEMath STATIC solver/math/src/Matrix.cpp)
+add_library(CAEMath STATIC solver/math/src/Matrix.cpp solver/math/src/SparseMatrix.cpp solver/math/src/NativeSparsePcg.cpp)
 
 # 让CAEMath及链接它的目标能找到公开头文件
 target_include_directories(CAEMath PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/solver/math/include")
+target_link_libraries(CAEMath PUBLIC VTK::eigen)
 
 # 数学库关闭该目标的AUTOMOC
 set_target_properties(CAEMath PROPERTIES AUTOMOC OFF)
@@ -71,6 +73,7 @@ add_executable(CAEStudio
   io/src/StepResultIO.cpp
 
   solver/elements/src/C3D8Element.cpp # C3D8单元几何计算实现
+  solver/elements/src/C3D10Element.cpp
   solver/materials/src/LinearElastic.cpp # 线性弹性材料实现
   solver/materials/src/MisesPlasticity.cpp
   solver/analysis/src/NonlinearStaticSolver.cpp
@@ -79,6 +82,8 @@ add_executable(CAEStudio
   solver/analysis/src/ExplicitDynamicsSolver.cpp # 显式动力求解器实现
   solver/analysis/src/LinearStaticSolver.cpp # 线性静力求解器实现
   solver/analysis/src/StepAnalysis.cpp
+  solver/analysis/src/StiffnessAssembly.cpp
+  solver/analysis/src/KinematicDofs.cpp
 )
 
 # 添加头文件搜索路径

@@ -55,7 +55,7 @@ int main(int argc, char *argv[]) {
 
     try {
         RawLinearSystem smallSystem{linalg::MatrixX(3, 3), {10.0, 1.0, 7.0}, {std::nullopt, 2.0, std::nullopt}};
-        auto &A = smallSystem.originalCoefficientMatrix;
+        auto &A = std::get<linalg::MatrixX>(smallSystem.originalCoefficientMatrix);
         A(0, 0) = 4.0;
         A(1, 1) = 8.0;
         A(2, 2) = 5.0;
@@ -86,6 +86,34 @@ int main(int argc, char *argv[]) {
             throw std::runtime_error("Penalty solution unexpectedly imposed the displacement exactly");
         }
 
+        linalg::SparseMatrixX sparseCoefficients(3, 3);
+        for (Eigen::Index col = 0; col < sparseCoefficients.cols(); ++col)
+            for (Eigen::Index row = 0; row < sparseCoefficients.rows(); ++row)
+                sparseCoefficients.insert(row, col) = A(row, col);
+        sparseCoefficients.makeCompressed();
+        RawLinearSystem sparseSystem{std::make_shared<const linalg::SparseMatrixX>(std::move(sparseCoefficients)),
+                                     smallSystem.originalRhs, smallSystem.prescribedValues};
+        LinearStaticSolver sparseSolver;
+        const auto compareStorage = [&](LinearStaticConstraintMethod method) {
+            const auto &dense = smallSolver.solve(smallSystem, LinearStaticAlgorithm::Cholesky, method);
+            const auto &sparse = sparseSolver.solve(sparseSystem, LinearStaticAlgorithm::Cholesky, method);
+            for (std::size_t dof = 0; dof < dense.displacements.size(); ++dof) {
+                if (std::abs(dense.displacements[dof] - sparse.displacements[dof]) > smallTol ||
+                    std::abs(dense.reactions[dof] - sparse.reactions[dof]) > smallTol)
+                    throw std::runtime_error("Sparse and dense static solutions disagree");
+            }
+        };
+        for (const auto method : {LinearStaticConstraintMethod::Reduction, LinearStaticConstraintMethod::Penalty}) {
+            compareStorage(method);
+            smallSystem.originalRhs[0] = sparseSystem.originalRhs[0] += 2.0;
+            smallSystem.prescribedValues[1] = sparseSystem.prescribedValues[1] = -1.5;
+            compareStorage(method);
+            smallSystem.prescribedValues[0] = sparseSystem.prescribedValues[0] = 1.0;
+            compareStorage(method);
+            smallSystem.prescribedValues[0].reset();
+            sparseSystem.prescribedValues[0].reset();
+        }
+
         const auto result = AbaqusInpReader{}.read(argv[1]);
         if (!result.success())
             throw std::runtime_error(result.error);
@@ -113,9 +141,9 @@ int main(int argc, char *argv[]) {
         checkElement(analysis, 300, 300, {2.1e9, 0.003});  // Mat-1
         checkElement(analysis, 301, 301, {3.2e9, 0.002});  // Mat-2
         const auto system = analysis.buildLinearStaticSystem();
-        const auto &K = system.originalCoefficientMatrix;
-        if (K.rows() != 2808 || K.cols() != 2808)
-            throw std::runtime_error("Unexpected global stiffness dimensions");
+        const auto &K = *std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
+        if (K.rows() != 2808 || K.cols() != 2808 || !K.isCompressed() || K.nonZeros() >= K.rows() * K.cols() / 10)
+            throw std::runtime_error("Unexpected global sparse stiffness dimensions or nonzero count");
         for (const auto nodeId : result.model.nodeSets.at("nSet-2")) {
             for (int dof = 1; dof <= 3; ++dof) {
                 if (system.prescribedValues[analysis.globalDofIndex(nodeId, dof)] != 0.0)
@@ -128,7 +156,7 @@ int main(int argc, char *argv[]) {
         const auto g = analysis.globalDofIndex(2, 1);
         const double expected = e1.computeElasticStiffness()(15, 15) + e2.computeElasticStiffness()(12, 12);
 
-        const double actual = K(g, g);
+        const double actual = K.coeff(g, g);
         const double tolerance = 1e-6 + 1e-10 * std::abs(expected);
         if (!std::isfinite(actual) || std::abs(actual - expected) > tolerance)
             throw std::runtime_error("Shared node stiffness was not assembled correctly");
@@ -139,8 +167,11 @@ int main(int argc, char *argv[]) {
             appliedY += forces[dof];
 
         LinearStaticSolver jobSolver;
+        LinearStaticSolver pcgSolver;
         for (const auto method : {LinearStaticConstraintMethod::Reduction, LinearStaticConstraintMethod::Penalty}) {
             const auto &jobSolution = jobSolver.solve(system, LinearStaticAlgorithm::Cholesky, method);
+            const auto &pcg = pcgSolver.solve(system, LinearStaticAlgorithm::Cholesky, method, {true, true, false, false},
+                                             linalg::SparseSolverMethod::NativePcg);
             double reactionY = 0.0;
             for (std::size_t dof = 1; dof < forces.size(); dof += 3)
                 reactionY += jobSolution.reactions[dof];
@@ -148,6 +179,13 @@ int main(int argc, char *argv[]) {
             if (appliedY != -78000.0 || !(std::abs(appliedY + reactionY) <= 1e-3)) {
                 throw std::runtime_error("job1: y-direction force balance failed (applied = " + std::to_string(appliedY) +
                                          ", reaction = " + std::to_string(reactionY) + ")");
+            }
+            for (std::size_t dof = 0; dof < forces.size(); ++dof) {
+                const double uTolerance = 1e-10 + 1e-8 * std::abs(jobSolution.displacements[dof]);
+                const double rTolerance = 1e-5 + 1e-8 * std::abs(jobSolution.reactions[dof]);
+                if (!(std::abs(pcg.displacements[dof] - jobSolution.displacements[dof]) <= uTolerance &&
+                      std::abs(pcg.reactions[dof] - jobSolution.reactions[dof]) <= rTolerance))
+                    throw std::runtime_error("job1: Native PCG did not match Eigen Cholesky");
             }
         }
 

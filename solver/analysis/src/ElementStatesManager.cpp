@@ -1,5 +1,7 @@
 #include "ElementStatesManager.h"
+#include "StiffnessAssembly.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -51,26 +53,36 @@ void ElementStatesManager::revert() {
 }
 
 void ElementStatesManager::assemble(linalg::VectorX &internalForces, linalg::MatrixX &tangent) const {
-    internalForces.assign(dofCount_, 0.0);
     tangent = linalg::MatrixX(dofCount_, dofCount_);
+    assembleTrialResponse(internalForces, tangent);
+}
+
+linalg::SparseMatrixX ElementStatesManager::makeSparseTangent() const {
+    return makeStiffnessPattern(dofCount_, elements_);
+}
+
+void ElementStatesManager::assemble(linalg::VectorX &internalForces, linalg::SparseMatrixX &tangent) const {
+    std::fill_n(tangent.valuePtr(), tangent.nonZeros(), 0.0);
+    assembleTrialResponse(internalForces, tangent);
+}
+
+template <typename Matrix>
+void ElementStatesManager::assembleTrialResponse(linalg::VectorX &internalForces, Matrix &tangent) const {
+    internalForces.assign(dofCount_, 0.0);
     for (std::size_t e = 0; e < elements_.size(); ++e) {
         const auto &entry = elements_[e];
         linalg::VectorX force;
         linalg::MatrixX stiffness(0, 0);
         entry.element->computeTrialResponse(states_[e], force, stiffness);
         const auto &dofs = entry.globalDofs;
-        if (force.size() != dofs.size() || stiffness.rows() != dofs.size() || stiffness.cols() != dofs.size())
-            throw std::logic_error("Invalid nonlinear element response dimensions");
+        if (force.size() != dofs.size())
+            throw std::logic_error("Invalid nonlinear element internal force dimensions");
         for (std::size_t i = 0; i < dofs.size(); ++i) {
             if (!std::isfinite(force[i]))
                 throw std::domain_error("Non-finite element internal force");
             internalForces[dofs[i]] += force[i];
-            for (std::size_t j = 0; j < dofs.size(); ++j) {
-                if (!std::isfinite(stiffness(i, j)))
-                    throw std::domain_error("Non-finite element tangent");
-                tangent(dofs[i], dofs[j]) += stiffness(i, j);
-            }
         }
+        addElementStiffness(tangent, stiffness, dofs);
     }
 }
 

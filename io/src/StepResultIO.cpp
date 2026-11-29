@@ -4,30 +4,38 @@
 #include <QFile>
 #include <QSaveFile>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
 namespace {
-constexpr char Magic[] = "CAEStudio fields v1\n";
+constexpr char MagicV1[] = "CAEStudio fields v1\n";
+constexpr char MagicV2[] = "CAEStudio fields v2\n";
 constexpr int HashSize = 64;
 constexpr int MaximumStepNameSize = 4096;
 
 quint8 encode(const ResultFields &fields) {
     return static_cast<quint8>((fields.displacement ? 1 : 0) | (fields.reaction ? 2 : 0) |
-                               (fields.strain ? 4 : 0) | (fields.stress ? 8 : 0));
+                               (fields.strain ? 4 : 0) | (fields.stress ? 8 : 0) |
+                               (fields.rotation ? 16 : 0) | (fields.reactionMoment ? 32 : 0));
 }
 
 ResultFields decode(quint8 flags) {
-    return {(flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0};
+    return {(flags & 1) != 0, (flags & 2) != 0, (flags & 4) != 0, (flags & 8) != 0,
+            (flags & 16) != 0, (flags & 32) != 0};
 }
 
-// 字段顺序固定为 U、RF、节点 E/S、积分点 E/S，只传输标记为存在的分量。
+// 字段顺序固定为 U、RF、UR、RM、节点 E/S、积分点 E/S，只传输标记为存在的分量。
 template <typename Frame, typename Vector, typename Components, typename Points>
 void transferFields(Frame &frame, const ResultFields &fields, Vector vector, Components components, Points points) {
     if (fields.displacement)
         vector(frame.nodal.displacements);
     if (fields.reaction)
         vector(frame.nodal.reactions);
+    if (fields.rotation)
+        vector(frame.nodal.rotations);
+    if (fields.reactionMoment)
+        vector(frame.nodal.reactionMoments);
     if (!fields.material())
         return;
     for (auto &node : frame.material.nodes) {
@@ -66,7 +74,10 @@ bool StepResultIO::save(const QString &path, const MeshData &mesh, const std::ve
     }
     QDataStream out(&file);
     out.setVersion(QDataStream::Qt_6_0);
-    out.writeRawData(Magic, sizeof(Magic) - 1);
+    const bool hasRotationalResults = std::any_of(steps.begin(), steps.end(), [](const StepResult &step) {
+        return step.fields.rotation || step.fields.reactionMoment;
+    });
+    out.writeRawData(hasRotationalResults ? MagicV2 : MagicV1, sizeof(MagicV1) - 1);
     out.writeRawData(inputHash.constData(), HashSize);
     out << quint64(mesh.nodes.size()) << quint64(mesh.elements.size()) << quint32(steps.size());
     const auto invalid = [&] {
@@ -128,7 +139,8 @@ std::vector<StepResult> StepResultIO::load(const QString &path, const MeshData &
         error = file.errorString();
         return {};
     }
-    if (file.read(sizeof(Magic) - 1) != Magic || inputHash.size() != HashSize || file.read(HashSize) != inputHash) {
+    const auto magic = file.read(sizeof(MagicV1) - 1);
+    if ((magic != MagicV1 && magic != MagicV2) || inputHash.size() != HashSize || file.read(HashSize) != inputHash) {
         error = QStringLiteral("分析步结果版本不兼容或与当前 INP 不匹配，请重新求解");
         return {};
     }
@@ -161,7 +173,8 @@ std::vector<StepResult> StepResultIO::load(const QString &path, const MeshData &
         quint8 flags{};
         quint32 frames{};
         in >> flags >> frames;
-        if (name.size() != nameSize || flags > 15 || (frames == 0) != (flags == 0) || in.status() != QDataStream::Ok)
+        if (name.size() != nameSize || flags > (magic == MagicV2 ? 63 : 15) ||
+            (frames == 0) != (flags == 0) || in.status() != QDataStream::Ok)
             return invalid();
         auto &step = results.emplace_back();
         step.name = name.toStdString();
@@ -169,8 +182,9 @@ std::vector<StepResult> StepResultIO::load(const QString &path, const MeshData &
         const auto &fields = step.fields;
         const quint64 vectorSize = nodes * 3;
         const quint64 materialComponents = 6 * (fields.strain + fields.stress);
+        const auto nodalFields = fields.displacement + fields.reaction + fields.rotation + fields.reactionMoment;
         const quint64 minimumFrameBytes =
-            sizeof(double) * (1 + vectorSize * (fields.displacement + fields.reaction) + nodes * materialComponents) +
+            sizeof(double) * (1 + vectorSize * nodalFields + nodes * materialComponents) +
             (fields.material() ? elements * (sizeof(quint16) + materialComponents * sizeof(double)) : 0);
         if (frames > static_cast<quint64>(file.bytesAvailable()) / minimumFrameBytes)
             return invalid();

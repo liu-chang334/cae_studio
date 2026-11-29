@@ -23,6 +23,17 @@ constexpr int IndexWidth = 20;
 constexpr qint64 IndexPointerBytes = sizeof(IndexPointer) - 1 + IndexWidth + 1;
 constexpr char SetPrefix[] = "# result_set=";
 
+bool validPointCount(ElementFormulation formulation, std::size_t count) {
+    switch (formulation) {
+    case ElementFormulation::C3D8:
+        return count == 8;
+    case ElementFormulation::C3D10:
+        return count == 4;
+    default:
+        return count != 0;
+    }
+}
+
 QByteArray columnHeader(bool integrationPoints) {
     return QByteArray(integrationPoints ? "Time,ElementId,IntegrationPoint," : "Time,NodeId,") + ComponentColumns;
 }
@@ -202,7 +213,7 @@ bool ElasticResultIO::save(const ElasticResultPaths &paths, const MeshData &mesh
         for (std::size_t cell = 0; cell < mesh.elements.size(); ++cell) {
             const auto &element = mesh.elements[cell];
             const auto &states = frame.integrationPoints[cell];
-            if (states.empty() || (element.formulation == ElementFormulation::C3D8 && states.size() != 8)) {
+            if (!validPointCount(element.formulation, states.size())) {
                 error = QStringLiteral("单元 %1 的积分点数量无效").arg(static_cast<qint64>(element.id));
                 return false;
             }
@@ -322,7 +333,7 @@ std::vector<IntegrationPointState> ElasticResultIO::loadIntegrationPoints(const 
         std::copy(values.begin(), stressStart, state.strain.begin());
         std::copy(stressStart, values.end(), state.stress.begin());
     }
-    if (states.empty() || (element.formulation == ElementFormulation::C3D8 && states.size() != 8))
+    if (!validPointCount(element.formulation, states.size()))
         return {};
     error.clear();
     return states;

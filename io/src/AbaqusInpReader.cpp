@@ -24,6 +24,8 @@ enum Section {
     SmoothAmplitude,  // SMOOTH STEP幅值的时间和值对
     NodeOutput,
     ElementOutput,
+    NodeSurface,
+    Kinematic,
 };
 
 enum class StepState {
@@ -43,6 +45,13 @@ struct BoundaryRow {
     std::vector<std::string> fields;
     std::size_t lineNumber;
     std::optional<std::size_t> step;
+};
+
+struct CouplingDefinition {
+    std::string name;
+    NodeTarget reference;
+    std::string surface;
+    std::size_t line;
 };
 
 struct StepKeywords {
@@ -205,6 +214,10 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     SmoothStepAmplitude *currentAmplitude = nullptr;
     std::vector<SectionAssignment> sectionAssignments;
     std::vector<BoundaryRow> boundaryRows;
+    std::unordered_map<std::string, std::vector<NodeTarget>> nodeSurfaces;
+    std::string currentSurface;
+    std::vector<CouplingDefinition> couplingDefinitions;
+    std::optional<CouplingDefinition> pendingCoupling;
     std::unordered_map<std::string, std::string> nodeSetNames;
     StepState stepState = StepState::ModelData;
     std::size_t stepLine = 0;
@@ -230,6 +243,10 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             if (mode == AbaqusReadMode::MeshOnly && keyword != "*NODE" && keyword != "*ELEMENT") {
                 section = Section::None;  // 只读网格模式下跳过非节点和单元片段
                 continue;
+            }
+            if (pendingCoupling && keyword != "*KINEMATIC") {
+                result.error = lineMessage(pendingCoupling->line, "*COUPLING 后需要 *KINEMATIC，目前支持全自由度运动耦合");
+                return result;
             }
             if (unsupportedExplicitFeature.empty() && (keyword == "*PLASTIC" || keyword == "*DLOAD" || keyword == "*DSLOAD" ||
                                                        keyword == "*INITIAL CONDITIONS" || keyword == "*BULK VISCOSITY"))
@@ -334,6 +351,30 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 currentNodeSetName = nodeSetNames.try_emplace(toUpperAscii(currentNodeSetName), currentNodeSetName).first->second;
                 model.nodeSets.try_emplace(currentNodeSetName);
                 section = Section::NodeSet;
+            } else if (keyword == "*SURFACE" && toUpperAscii(keywordValue(fields, "TYPE")) == "NODE") {
+                currentSurface = toUpperAscii(keywordValue(fields, "NAME"));
+                if (currentSurface.empty() || !nodeSurfaces.try_emplace(currentSurface).second) {
+                    result.error = lineMessage(lineNumber, "节点面 *SURFACE 需要唯一的 NAME");
+                    return result;
+                }
+                section = Section::NodeSurface;
+            } else if (keyword == "*COUPLING") {
+                const auto name = keywordValue(fields, "CONSTRAINT NAME");
+                const auto reference = keywordValue(fields, "REF NODE");
+                const auto surface = toUpperAscii(keywordValue(fields, "SURFACE"));
+                if (stepState != StepState::ModelData || name.empty() || reference.empty() || surface.empty() || fields.size() != 4) {
+                    result.error = lineMessage(lineNumber, "*COUPLING 需要 CONSTRAINT NAME、REF NODE 和节点 SURFACE");
+                    return result;
+                }
+                pendingCoupling = CouplingDefinition{name, parseNodeTarget(reference), surface, lineNumber};
+            } else if (keyword == "*KINEMATIC") {
+                if (!pendingCoupling || fields.size() != 1) {
+                    result.error = lineMessage(lineNumber, "*KINEMATIC 需要对应的 *COUPLING，目前支持全自由度运动耦合");
+                    return result;
+                }
+                couplingDefinitions.push_back(std::move(*pendingCoupling));
+                pendingCoupling.reset();
+                section = Section::Kinematic;
             } else if (keyword == "*LOAD") {
                 if (stepState == StepState::Ended) {
                     result.error = lineMessage(lineNumber, "*LOAD 必须位于分析步内");
@@ -507,13 +548,30 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 }
                 nodeIds.push_back(nodeId);
             }
+        } else if (section == Section::NodeSurface) {
+            double area{};
+            if (parts.size() > 2 || parts[0].empty() ||
+                (parts.size() == 2 && !parts[1].empty() && (!parseDouble(parts[1], area) || area < 0.0))) {
+                result.error = lineMessage(lineNumber, "节点面需要节点编号或节点集名称，以及可选的非负面积");
+                return result;
+            }
+            nodeSurfaces.at(currentSurface).push_back(parseNodeTarget(parts[0]));
+        } else if (section == Section::Kinematic) {
+            while (!parts.empty() && parts.back().empty())
+                parts.pop_back();
+            int first{}, last{};
+            if (!parts.empty() && (parts.size() != 2 || !parseDof(parts[0], first, 6) || !parseDof(parts[1], last, 6) ||
+                                   first != 1 || last != 6)) {
+                result.error = lineMessage(lineNumber, "*KINEMATIC 目前支持 1, 6 或省略数据行");
+                return result;
+            }
         } else if (section == Section::Load || section == Section::ConcentratedLoad) {
             if (parts.back().empty())
                 parts.pop_back();
             int dof{};
             double value{};
-            if (parts.size() != 3 || parts[0].empty() || !parseDof(parts[1], dof) || !parseDouble(parts[2], value)) {
-                result.error = lineMessage(lineNumber, "集中载荷应为 节点编号或节点集名称, 自由度(1–3), 有限数值");
+            if (parts.size() != 3 || parts[0].empty() || !parseDof(parts[1], dof, NodalBoundary::dofCount) || !parseDouble(parts[2], value)) {
+                result.error = lineMessage(lineNumber, "集中载荷应为 节点编号或节点集名称, 自由度(1–6), 有限数值");
                 return result;
             }
             auto target = section == Section::Load ? NodeTarget{parts[0]} : parseNodeTarget(parts[0]);
@@ -548,6 +606,10 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     output.displacement = true;
                 else if (section == Section::NodeOutput && name == "RF")
                     output.reaction = true;
+                else if (section == Section::NodeOutput && name == "UR")
+                    output.rotation = true;
+                else if (section == Section::NodeOutput && name == "RM")
+                    output.reactionMoment = true;
                 else if (section == Section::ElementOutput && name == "S")
                     output.stress = true;
                 else if (section == Section::ElementOutput && name == "E")
@@ -647,7 +709,11 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         result.error = "未读取到有效网格";
         return result;
     }
-    const bool legacyBoundaryFormat = stepLine == 0 && !hasConcentratedLoad;
+    if (pendingCoupling) {
+        result.error = lineMessage(pendingCoupling->line, "*COUPLING 后缺少 *KINEMATIC");
+        return result;
+    }
+    const bool legacyBoundaryFormat = stepLine == 0 && !hasConcentratedLoad && couplingDefinitions.empty();
     for (const auto &row : boundaryRows) {
         auto &boundaries = row.step ? model.steps[*row.step].boundaries : model.boundaries;
         bool hasRotations = false;
@@ -656,7 +722,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 lineMessage(row.lineNumber, "*BOUNDARY 需要 节点编号或节点集名称, 起始自由度, 结束自由度, 位移值");
             return result;
         }
-        if (hasRotations)
+        if (hasRotations && couplingDefinitions.empty())
             result.warnings.push_back(lineMessage(row.lineNumber, "转动约束已保留供显示，当前实体求解器只处理平动自由度 1–3"));
     }
 
@@ -698,10 +764,62 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         name = setName->second;
         return true;
     };
+    std::unordered_set<std::string> couplingNames;
+    std::unordered_set<MeshId> couplingReferences;
+    std::unordered_set<MeshId> couplingNodes;
+    for (auto &definition : couplingDefinitions) {
+        if (!couplingNames.insert(toUpperAscii(definition.name)).second) {
+            result.error = lineMessage(definition.line, "重复的运动耦合名称：" + definition.name);
+            return result;
+        }
+        if (!validateTarget(definition.reference, "*COUPLING 参考点"))
+            return result;
+        std::unordered_set<MeshId> reference;
+        forEachTargetNode(model.nodeSets, definition.reference, [&](MeshId id) { reference.insert(id); });
+        if (reference.size() != 1 || !couplingReferences.insert(*reference.begin()).second) {
+            result.error = lineMessage(definition.line, "每个运动耦合需要一个独立的参考点");
+            return result;
+        }
+        const auto surface = nodeSurfaces.find(definition.surface);
+        if (surface == nodeSurfaces.end() || surface->second.empty()) {
+            result.error = lineMessage(definition.line, "运动耦合引用的节点面不存在或为空：" + definition.surface);
+            return result;
+        }
+        KinematicCoupling coupling{definition.name, *reference.begin(), {}};
+        for (auto &target : surface->second) {
+            if (!validateTarget(target, "*SURFACE"))
+                return result;
+            forEachTargetNode(model.nodeSets, target, [&](MeshId id) { coupling.surfaceNodes.push_back(id); });
+        }
+        std::sort(coupling.surfaceNodes.begin(), coupling.surfaceNodes.end());
+        coupling.surfaceNodes.erase(std::unique(coupling.surfaceNodes.begin(), coupling.surfaceNodes.end()), coupling.surfaceNodes.end());
+        for (const auto id : coupling.surfaceNodes) {
+            if (nodeIds.count(id) == 0 || !couplingNodes.insert(id).second) {
+                result.error = lineMessage(definition.line, "节点面包含不存在的节点或同一节点参与了多个运动耦合");
+                return result;
+            }
+        }
+        model.kinematicCouplings.push_back(std::move(coupling));
+    }
+    for (const auto id : couplingReferences) {
+        if (couplingNodes.count(id) != 0) {
+            result.error = "*COUPLING 参考点不能同时是耦合面从节点：" + std::to_string(id);
+            return result;
+        }
+    }
+    bool ignoredSolidRotation = false;
     const auto validateConditions = [&](auto &loads, auto &boundaries) {
         for (auto &load : loads) {
             if (!validateTarget(load.target, "载荷"))
                 return false;
+            if (load.degreeOfFreedom > NodalBoundary::translationDofCount) {
+                bool reference = true;
+                forEachTargetNode(model.nodeSets, load.target, [&](MeshId id) { reference = reference && couplingReferences.count(id); });
+                if (!reference) {
+                    result.error = "*CLOAD 的转动自由度 4–6 只适用于运动耦合参考点";
+                    return false;
+                }
+            }
             if (!load.amplitudeName.empty()) {
                 const auto amplitude = model.smoothStepAmplitudes.find(load.amplitudeName);
                 if (amplitude == model.smoothStepAmplitudes.end() || amplitude->second.empty()) {
@@ -710,8 +828,16 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 }
             }
         }
-        return std::all_of(boundaries.begin(), boundaries.end(),
-                           [&](auto &boundary) { return validateTarget(boundary.target, "边界条件"); });
+        for (auto &boundary : boundaries) {
+            if (!validateTarget(boundary.target, "边界条件"))
+                return false;
+            if (!couplingReferences.empty() && boundary.degreeOfFreedom > NodalBoundary::translationDofCount) {
+                forEachTargetNode(model.nodeSets, boundary.target, [&](MeshId id) {
+                    ignoredSolidRotation = ignoredSolidRotation || couplingReferences.count(id) == 0;
+                });
+            }
+        }
+        return true;
     };
     if (!validateConditions(model.loads, model.boundaries))
         return result;
@@ -754,6 +880,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         model.loads = step.loads;
         model.boundaries = step.boundaries;
     }
+    if (ignoredSolidRotation)
+        result.warnings.push_back("普通实体节点的转动约束仅供显示，运动耦合参考点的转动约束参与计算");
     std::unordered_map<std::string, std::string> materialNames;
     for (const MaterialData &material : model.materials) {
         if (material.plasticity && material.plasticity->hardeningCurve.empty()) {

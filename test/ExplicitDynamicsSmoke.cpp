@@ -93,11 +93,12 @@ void checkElementAssembly() {
 
     const auto result = ExplicitDynamicsSolver{}.solve(problem, {0.001, std::nullopt});
     model.analysisType = AnalysisType::Static;
-    const auto linearSystem = AnalysisProblemBuilder(model).buildLinearStaticSystem();
+    const auto linearSystem = AnalysisProblemBuilder(model).buildLinearStaticSystem(linalg::MatrixStorage::Dense);
+    const auto &stiffness = std::get<linalg::MatrixX>(linearSystem.originalCoefficientMatrix);
     for (std::size_t i = 0; i < result.reactions.size(); ++i) {
         double expected = 0.0;
         for (std::size_t j = 0; j < result.displacements.size(); ++j)
-            expected += linearSystem.originalCoefficientMatrix(i, j) * result.displacements[j];
+            expected += stiffness(i, j) * result.displacements[j];
         expectNear(result.reactions[i], expected, 1e-12, "Assembled element internal force");
     }
 }
