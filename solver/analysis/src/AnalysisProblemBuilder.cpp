@@ -9,22 +9,6 @@
 #include <unordered_map>
 #include <unordered_set>
 
-namespace {
-template <typename Apply> void forEachTargetNode(const FEModel &model, const NodeTarget &target, Apply apply) {
-    if (const auto *nodeId = std::get_if<MeshId>(&target)) {
-        apply(*nodeId);
-        return;
-    }
-
-    const auto &setName = std::get<std::string>(target);
-    const auto set = model.nodeSets.find(setName);
-    if (set == model.nodeSets.end() || set->second.empty())
-        throw std::invalid_argument("Unknown or empty node set: " + setName);
-    for (MeshId nodeId : set->second)
-        apply(nodeId);
-}
-}  // namespace
-
 std::size_t AnalysisProblemBuilder::addElement(std::unique_ptr<SolidElement3D> element, std::optional<MeshId> sourceId) {
     if (!element)
         throw std::invalid_argument("Cannot add a null element");
@@ -164,7 +148,7 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, con
             forces = &timeDependentLoads_[index->second].magnitudes;
         }
         std::unordered_set<MeshId> loadedNodes;
-        forEachTargetNode(model, load.target, [&](MeshId nodeId) {
+        forEachTargetNode(model.nodeSets, load.target, [&](MeshId nodeId) {
             if (!loadedNodes.insert(nodeId).second)
                 return;
             const auto dof = globalDofIndex(nodeId, load.degreeOfFreedom);
@@ -173,9 +157,11 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, con
         });
     }
     for (const auto &boundary : boundaries) {
+        if (boundary.degreeOfFreedom > NodalBoundary::translationDofCount && boundary.degreeOfFreedom <= NodalBoundary::dofCount)
+            continue;
         if (!std::isfinite(boundary.displacement))
             throw std::invalid_argument("Prescribed displacement must be finite");
-        forEachTargetNode(model, boundary.target, [&](MeshId nodeId) {
+        forEachTargetNode(model.nodeSets, boundary.target, [&](MeshId nodeId) {
             const auto dof = globalDofIndex(nodeId, boundary.degreeOfFreedom);
             auto &prescribed = prescribedDisplacements_[dof];
             if (prescribed.has_value() && *prescribed != boundary.displacement)

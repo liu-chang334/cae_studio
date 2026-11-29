@@ -40,7 +40,7 @@ struct AnalysisStep {
 struct FEModel {
     MeshData mesh;
 
-    std::map<std::string, std::vector<MeshId>> nodeSets;
+    NodeSets nodeSets;
     std::map<std::string, std::vector<MeshId>> elemSets;
 
     std::vector<MaterialData> materials;

@@ -33,8 +33,8 @@ MeshViewport::MeshViewport(QWidget *parent) : QVTKOpenGLNativeWidget(parent), sc
     orientationWidget_->SetOrientationMarker(axes);
     orientationWidget_->SetInteractor(interactor());
     orientationWidget_->SetCurrentRenderer(scene_->renderer());
-    // 底部留给渐变日志层，坐标标记移至右上角。
-    orientationWidget_->SetViewport(0.82, 0.80, 1.00, 0.98);
+    // 分析步选择框下方显示坐标标记。
+    orientationWidget_->SetViewport(0.84, 0.72, 1.00, 0.89);
     orientationWidget_->SetEnabled(1);
     orientationWidget_->InteractiveOff();
     // 导入动画配置
@@ -54,8 +54,7 @@ MeshViewport::MeshViewport(QWidget *parent) : QVTKOpenGLNativeWidget(parent), sc
     edgeAnimation_->setEasingCurve(QEasingCurve::Linear);
     connect(edgeAnimation_, &QVariantAnimation::valueChanged, this,
             &MeshViewport::updateEdgeProgress);  // 连接边线传播动画更新信号
-    connect(importAnimation_, &QVariantAnimation::finished, edgeAnimation_,
-            [this]() { edgeAnimation_->start(); });  // 把边线动画开始和导入结束衔接
+    connect(importAnimation_, &QVariantAnimation::finished, this, &MeshViewport::refreshEdgeWave);
 }
 
 MeshViewport::~MeshViewport() {
@@ -79,13 +78,8 @@ void MeshViewport::setMesh(vtkUnstructuredGrid *grid, bool animateImport, bool r
     if (animateImport) {
         scene_->setMeshRevealProgress(0.0);
         importAnimation_->start();
-        // 导入结束后，已有的 finished 连接会启动边线动画。
-        renderWindow()->Render();
-    } else {
-        scene_->setMeshRevealProgress(1.0);
-        edgeAnimation_->start();
-        updateEdgeProgress(edgeAnimation_->currentValue());
     }
+    refreshEdgeWave();
 }
 
 bool MeshViewport::setContour(const char *arrayName, const char *title, bool showLegend, const char *legendFooter) {
@@ -95,35 +89,44 @@ bool MeshViewport::setContour(const char *arrayName, const char *title, bool sho
     }
     const bool success = scene_->setContour(arrayName, title, showLegend, legendFooter);
 
-    // 切换结果时保留正在运行的动画相位。
-    if (success && edgeAnimation_->state() != QAbstractAnimation::Running)
-        edgeAnimation_->start();
-
-    if (edgeAnimation_->state() == QAbstractAnimation::Running)
-        updateEdgeProgress(edgeAnimation_->currentValue());
-    else
-        renderWindow()->Render();
-
+    refreshEdgeWave();
     return success;
+}
+
+void MeshViewport::setConditionSymbols(const ConditionSymbols &symbols, LoadDisplayMode loadMode, bool showBoundaries) {
+    scene_->setConditionSymbols(symbols);
+    setConditionVisibility(loadMode, showBoundaries);
+}
+
+void MeshViewport::setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries) {
+    scene_->setConditionVisibility(loadMode, showBoundaries);
+    renderWindow()->Render();
 }
 
 void MeshViewport::setLegendBottomInset(double inset) { scene_->setLegendBottomInset(inset); }
 
 void MeshViewport::clearContour() {
-    const bool wasImporting = importAnimation_->state() == QAbstractAnimation::Running;
     importAnimation_->stop();
-
     scene_->clearContour();
+    refreshEdgeWave();
+}
 
-    // 若打断了导入动画，直接接续边线动画。
-    if (wasImporting && edgeAnimation_->state() != QAbstractAnimation::Running)
-        edgeAnimation_->start();
+void MeshViewport::setEdgeWaveEnabled(bool enabled) {
+    edgeWaveEnabled_ = enabled;
+    refreshEdgeWave();
+}
 
-    // 关闭云图也会清零波浪强度，立即恢复当前动画帧。
-    if (edgeAnimation_->state() == QAbstractAnimation::Running)
-        updateEdgeProgress(edgeAnimation_->currentValue());
-    else
-        renderWindow()->Render();
+void MeshViewport::refreshEdgeWave() {
+    const bool visible = edgeWaveEnabled_ && importAnimation_->state() != QAbstractAnimation::Running;
+    if (scene_->setEdgeWaveVisible(visible)) {
+        if (edgeAnimation_->state() != QAbstractAnimation::Running) {
+            scene_->setEdgeWavePhase(0.0, 0.0);
+            edgeAnimation_->start();
+        }
+    } else {
+        edgeAnimation_->stop();
+    }
+    renderWindow()->Render();
 }
 
 void MeshViewport::clear() {
@@ -142,8 +145,7 @@ void MeshViewport::mousePressEvent(QMouseEvent *event) {
     if (importAnimation_->state() == QAbstractAnimation::Running) {
         importAnimation_->stop();
         scene_->setMeshRevealProgress(1.0);
-        edgeAnimation_->start();
-        renderWindow()->Render();
+        refreshEdgeWave();
     }
     if (event->button() == Qt::LeftButton) {
         pressPosition_ = event->position().toPoint();

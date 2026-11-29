@@ -1,6 +1,6 @@
 #pragma once
 
-#include "MeshData.h"
+#include "ConditionSymbols.h"
 
 #include <QVTKOpenGLNativeWidget.h>
 #include <vtkSmartPointer.h>
@@ -29,6 +29,9 @@ public:
      * @details 显示网格, 并开始导入动画
      */
     void setMesh(vtkUnstructuredGrid *grid, bool animateImport = true, bool resetView = true);
+    void setConditionSymbols(const ConditionSymbols &symbols, LoadDisplayMode loadMode, bool showBoundaries);
+    void setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries);
+    void setEdgeWaveEnabled(bool enabled);
 
     bool setContour(const char *arrayName, const char *title, bool showLegend = true, const char *legendFooter = nullptr);
     void setLegendBottomInset(double inset);
@@ -77,6 +80,7 @@ private:
      * @param value 边线传播进度值
      */
     void updateEdgeProgress(const QVariant &value);
+    void refreshEdgeWave();
 
 protected:
     void mousePressEvent(QMouseEvent *event) override;
@@ -94,6 +98,7 @@ private:
 
     bool clickCandidate_ = false;
     bool nodePickingEnabled_ = false;
+    bool edgeWaveEnabled_ = false;
 
     /// @brief vtk场景
     vtkScene *scene_ = nullptr;

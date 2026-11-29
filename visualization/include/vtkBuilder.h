@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ConditionSymbols.h"
 #include "ElasticResultFrame.h"
 #include "MeshData.h"
 #include "OutputRequest.h"
@@ -12,6 +13,8 @@
 #include <vector>
 
 class AnalysisProblemBuilder;
+struct AnalysisStep;
+struct FEModel;
 struct LinearStaticResult;
 
 struct vtkBuildResult {
@@ -33,6 +36,7 @@ public:
      * @param mesh 网格数据
      */
     vtkBuildResult build(const MeshData &mesh) const;
+    static ConditionSymbols buildConditionSymbols(const FEModel &model, const AnalysisStep *step);
 
     /**
      * @brief 从网格数据和计算结果中构建vtk网格, 用于显示计算结果

@@ -3,6 +3,10 @@
     <file alias="folder-open.svg">icons/folder-open.svg</file>
     <file alias="select-element.svg">icons/select-element.svg</file>
     <file alias="select-node.svg">icons/select-node.svg</file>
+    <file alias="show-loads.svg">icons/show-loads.svg</file>
+    <file alias="show-load-values.svg">icons/show-load-values.svg</file>
+    <file alias="show-boundaries.svg">icons/show-boundaries.svg</file>
+    <file alias="mesh-wave.svg">icons/mesh-wave.svg</file>
     <file alias="solve.svg">icons/solve.svg</file>
     <file alias="contour.svg">icons/contour.svg</file>
     <file alias="close.svg">icons/close.svg</file>

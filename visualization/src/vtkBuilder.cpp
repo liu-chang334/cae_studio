@@ -1,14 +1,39 @@
 #include "vtkBuilder.h"
 #include "AnalysisProblemBuilder.h"
+#include "FEModel.h"
 #include "LinearStaticSolver.h"
 
 #include <cmath>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <vtkCellData.h>
 #include <vtkDoubleArray.h>
 #include <vtkPointData.h>
 #include <vtkTypeInt64Array.h>
+
+ConditionSymbols vtkBuilder::buildConditionSymbols(const FEModel &model, const AnalysisStep *step) {
+    ConditionSymbols symbols;
+    const auto &loads = step ? step->loads : model.loads;
+    const auto &boundaries = step ? step->boundaries : model.boundaries;
+    for (const auto &load : loads) {
+        if (load.degreeOfFreedom < 1 || load.degreeOfFreedom > 3 || load.magnitude == 0.0)
+            continue;
+        std::unordered_set<MeshId> visited;
+        forEachTargetNode(model.nodeSets, load.target, [&](MeshId id) {
+            if (visited.insert(id).second)
+                symbols[id].forces[load.degreeOfFreedom - 1] += load.magnitude;
+        });
+    }
+    for (const auto &boundary : boundaries) {
+        if (boundary.degreeOfFreedom < 1 || boundary.degreeOfFreedom > NodalBoundary::dofCount)
+            continue;
+        forEachTargetNode(model.nodeSets, boundary.target, [&](MeshId id) {
+            symbols[id].prescribed[boundary.degreeOfFreedom - 1] = boundary.displacement;
+        });
+    }
+    return symbols;
+}
 
 vtkBuildResult vtkBuilder::build(const MeshData &mesh) const {
     vtkBuildResult result;

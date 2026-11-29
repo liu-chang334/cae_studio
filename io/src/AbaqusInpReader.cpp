@@ -136,11 +136,12 @@ bool appendBoundary(const std::vector<std::string> &fields, bool legacyFormat, s
                     bool &hasRotations) {
     int firstDof{};
     if (fields.size() < 2 || fields.size() > 4 || fields[0].empty() ||
-        !parseDof(fields[1], firstDof, legacyFormat ? 3 : 6))
+        !parseDof(fields[1], firstDof, NodalBoundary::dofCount))
         return false;
 
     double displacement = 0.0;
-    if (legacyFormat && (fields.size() == 3 || (fields.size() == 4 && fields[3].empty()))) {
+    if (legacyFormat && firstDof <= NodalBoundary::translationDofCount &&
+        (fields.size() == 3 || (fields.size() == 4 && fields[3].empty()))) {
         if (!parseDouble(fields[2], displacement))
             return false;
         boundaries.push_back({fields[0], firstDof, displacement});
@@ -148,14 +149,15 @@ bool appendBoundary(const std::vector<std::string> &fields, bool legacyFormat, s
     }
 
     int lastDof = firstDof;
-    if (fields.size() >= 3 && !fields[2].empty() && (!parseDof(fields[2], lastDof, 6) || lastDof < firstDof))
+    if (fields.size() >= 3 && !fields[2].empty() &&
+        (!parseDof(fields[2], lastDof, NodalBoundary::dofCount) || lastDof < firstDof))
         return false;
     if (fields.size() == 4 && !fields[3].empty() && !parseDouble(fields[3], displacement))
         return false;
 
     const auto target = parseNodeTarget(fields[0]);
-    hasRotations = lastDof > 3;
-    for (int dof = firstDof; dof <= std::min(lastDof, 3); ++dof)
+    hasRotations = lastDof > NodalBoundary::translationDofCount;
+    for (int dof = firstDof; dof <= lastDof; ++dof)
         boundaries.push_back({target, dof, displacement});
     return true;
 }
@@ -655,7 +657,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             return result;
         }
         if (hasRotations)
-            result.warnings.push_back(lineMessage(row.lineNumber, "当前实体求解器只处理平移自由度 1–3，已忽略转动约束"));
+            result.warnings.push_back(lineMessage(row.lineNumber, "转动约束已保留供显示，当前实体求解器只处理平动自由度 1–3"));
     }
 
     std::unordered_set<MeshId> nodeIds;

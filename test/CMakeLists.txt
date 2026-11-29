@@ -78,7 +78,9 @@ target_include_directories(DisplacementResultSmoke PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../solver/elements/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../solver/materials/include"
 )
-target_link_libraries(DisplacementResultSmoke PRIVATE CAEMath Qt6::Core VTK::CommonDataModel VTK::FiltersCore VTK::RenderingAnnotation)
+target_link_libraries(DisplacementResultSmoke PRIVATE
+    CAEMath Qt6::Core VTK::CommonDataModel VTK::FiltersCore VTK::RenderingAnnotation VTK::RenderingOpenGL2 VTK::RenderingLabel)
+vtk_module_autoinit(TARGETS DisplacementResultSmoke MODULES VTK::RenderingOpenGL2)
 set_target_properties(DisplacementResultSmoke PROPERTIES AUTOMOC OFF)
 
 include(nonlinear.cmake)

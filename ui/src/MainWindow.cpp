@@ -56,6 +56,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setFont(QFont(QStringLiteral("Microsoft YaHei UI"), 9));
     setupLogWidget();
     setupCentral();
+    setupStepSelector();
     setupResultPopup();
     setupToolPalettes();
     updateActionStates();
@@ -98,6 +99,45 @@ void MainWindow::setupCentral() {
     connect(viewport_, &MeshViewport::elementPicked, this, &MainWindow::showElementInfo);
     connect(viewport_, &MeshViewport::nodePicked, this, &MainWindow::showNodeInfo);
     connect(viewport_, &MeshViewport::selectionCleared, this, [this]() { appendLog(tr("已取消选择")); });
+}
+
+void MainWindow::setupStepSelector() {
+    stepPanel_ = new QFrame(viewport_);
+    stepPanel_->setObjectName(QStringLiteral("StepPanel"));
+    stepPanel_->setStyleSheet(QStringLiteral(
+        "#StepPanel { background: #f5fafa; border: 1px solid #d8e6e9; border-radius: 11px; }"
+        "QLabel { color: #5a737e; }"
+        "QComboBox { color: #3b606c; border: 1px solid #d8e6e9; border-radius: 7px; background: white;"
+        "padding: 4px 6px; }"
+        "QComboBox:disabled { color: #8a9da4; background: #f5fafa; }"
+        "QComboBox QAbstractItemView { color: #436775; background: #f7fbfb; selection-background-color: #dbecee; }"));
+    auto *layout = new QHBoxLayout(stepPanel_);
+    layout->setContentsMargins(10, 5, 6, 5);
+    auto *label = new QLabel(tr("分析步"), stepPanel_);
+    modelStepCombo_ = new QComboBox(stepPanel_);
+    modelStepCombo_->setAccessibleName(tr("当前分析步"));
+    modelStepCombo_->setPlaceholderText(tr("未加载模型"));
+    modelStepCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    label->setBuddy(modelStepCombo_);
+    layout->addWidget(label);
+    layout->addWidget(modelStepCombo_, 1);
+    stepPanel_->setFixedWidth(260);
+    stepPanel_->adjustSize();
+
+    connect(modelStepCombo_, &QComboBox::currentIndexChanged, this, [this] {
+        if (workspace_ == Workspace::Postprocess) {
+            const auto resultIndex = stepCombo_->findText(modelStepCombo_->currentText());
+            if (resultIndex < 0) {
+                switchWorkspace(Workspace::Preprocess);
+                return;
+            }
+            if (resultIndex != stepCombo_->currentIndex()) {
+                stepCombo_->setCurrentIndex(resultIndex);
+                return;
+            }
+        }
+        refreshConditionSymbols();
+    });
 }
 
 void MainWindow::setupResultPopup() {
@@ -267,6 +307,24 @@ void MainWindow::setupToolPalettes() {
         viewport_->setNodePickingEnabled(true);
     });
 
+    showLoadsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-loads.svg")), tr("显示集中荷载"), this);
+    showBoundariesAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-boundaries.svg")), tr("显示位移约束"), this);
+    showLoadsAction_->setToolTip(tr("显示蓝色集中荷载箭头"));
+    showLoadsAction_->setCheckable(true);
+    connect(showLoadsAction_, &QAction::triggered, this, &MainWindow::cycleLoadDisplay);
+    showBoundariesAction_->setToolTip(tr("位移约束六边形 · 淡灰蓝色为自由，深蓝色为约束\n"
+                                        "右侧从上到下为平动 U1、U2、U3\n"
+                                        "左侧从上到下为转动 R1、R2、R3"));
+    showBoundariesAction_->setCheckable(true);
+    connect(showBoundariesAction_, &QAction::toggled, this, [this](bool visible) {
+        viewport_->setConditionVisibility(loadDisplayMode_, visible);
+    });
+    edgeWaveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/mesh-wave.svg")), tr("网格波浪效果"), this);
+    edgeWaveAction_->setToolTip(tr("开关网格边线的波浪效果"));
+    edgeWaveAction_->setCheckable(true);
+    edgeWaveAction_->setChecked(false);
+    connect(edgeWaveAction_, &QAction::toggled, viewport_, &MeshViewport::setEdgeWaveEnabled);
+
     solveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/solve.svg")), tr("求解"), this);
     solveAction_->setShortcut(QKeySequence(QStringLiteral("F5")));
     addAction(solveAction_);
@@ -282,6 +340,9 @@ void MainWindow::setupToolPalettes() {
     selectionPalette_->addActionButton(openAction_);
     selectionPalette_->addActionButton(pickElementAction_);
     selectionPalette_->addActionButton(pickNodeAction_);
+    selectionPalette_->addActionButton(showLoadsAction_);
+    selectionPalette_->addActionButton(showBoundariesAction_);
+    selectionPalette_->addActionButton(edgeWaveAction_);
     selectionPalette_->move(24, 72);
     analysisPalette_ = new FloatingToolPalette(tr("求解与后处理"), viewport_);
     analysisPalette_->addActionButton(solveAction_);
@@ -321,6 +382,52 @@ void MainWindow::layoutOverlays() {
             palette->keepInBounds();
             palette->raise();
         }
+    }
+    if (stepPanel_) {
+        stepPanel_->move(viewport_->width() - stepPanel_->width() - 18, 12);
+        stepPanel_->raise();
+    }
+}
+
+void MainWindow::refreshConditionSymbols() {
+    activeConditions_.clear();
+    const int index = modelStepCombo_->currentIndex();
+    if (modelGrid_ && !meshOnlyPreview_ && index >= 0) {
+        const auto &steps = currentModel_.steps;
+        if (steps.empty() || static_cast<std::size_t>(index) < steps.size())
+            activeConditions_ = vtkBuilder::buildConditionSymbols(currentModel_, steps.empty() ? nullptr : &steps[index]);
+    }
+    modelStepCombo_->setToolTip(modelStepCombo_->currentText());
+    viewport_->setConditionSymbols(activeConditions_, loadDisplayMode_, showBoundariesAction_->isChecked());
+}
+
+void MainWindow::cycleLoadDisplay() {
+    switch (loadDisplayMode_) {
+    case LoadDisplayMode::Hidden:
+        loadDisplayMode_ = LoadDisplayMode::Arrows;
+        showLoadsAction_->setToolTip(tr("已显示荷载箭头 · 点击显示参考值"));
+        break;
+    case LoadDisplayMode::Arrows:
+        loadDisplayMode_ = LoadDisplayMode::Values;
+        showLoadsAction_->setToolTip(tr("已显示荷载箭头和参考值 · 点击隐藏"));
+        break;
+    case LoadDisplayMode::Values:
+        loadDisplayMode_ = LoadDisplayMode::Hidden;
+        showLoadsAction_->setToolTip(tr("显示蓝色集中荷载箭头"));
+        break;
+    }
+    showLoadsAction_->setChecked(loadDisplayMode_ != LoadDisplayMode::Hidden);
+    const auto icon = loadDisplayMode_ == LoadDisplayMode::Values ? QStringLiteral(":/icons/show-load-values.svg")
+                                                                 : QStringLiteral(":/icons/show-loads.svg");
+    showLoadsAction_->setIcon(loadUiIcon(icon));
+    viewport_->setConditionVisibility(loadDisplayMode_, showBoundariesAction_->isChecked());
+}
+
+void MainWindow::syncModelStepToResult() {
+    const int index = modelStepCombo_->findText(stepCombo_->currentText());
+    if (index >= 0) {
+        const QSignalBlocker block(modelStepCombo_);
+        modelStepCombo_->setCurrentIndex(index);
     }
 }
 
@@ -380,6 +487,27 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
                   .arg(xyz[0], 0, 'g', 10)
                   .arg(xyz[1], 0, 'g', 10)
                   .arg(xyz[2], 0, 'g', 10));
+    const auto condition = activeConditions_.find(nodeId);
+    if (condition != activeConditions_.end()) {
+        const auto &symbols = condition->second;
+        QStringList values;
+        for (std::size_t axis = 0; axis < symbols.forces.size(); ++axis) {
+            if (loadDisplayMode_ != LoadDisplayMode::Hidden && symbols.forces[axis] != 0.0)
+                values.append(tr("F%1 = %2").arg(axis + 1).arg(symbols.forces[axis], 0, 'g', 8));
+        }
+        if (showBoundariesAction_->isChecked()) {
+            for (int dof = 0; dof < NodalBoundary::dofCount; ++dof) {
+                if (!symbols.prescribed[dof])
+                    continue;
+                const auto label = dof < NodalBoundary::translationDofCount
+                    ? tr("U%1").arg(dof + 1)
+                    : tr("R%1").arg(dof - NodalBoundary::translationDofCount + 1);
+                values.append(tr("%1 = %2").arg(label).arg(*symbols.prescribed[dof], 0, 'g', 8));
+            }
+        }
+        if (!values.empty())
+            appendLog(tr("%1 · %2").arg(modelStepCombo_->currentText(), values.join(QStringLiteral(" · "))));
+    }
     const auto *step = selectedStep();
     const auto *frame = selectedFrame();
     if (workspace_ != Workspace::Postprocess || !step || !frame || !step->fields.material())
@@ -404,6 +532,7 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
 }
 
 bool MainWindow::switchWorkspace(Workspace workspace) {
+    const bool changed = workspace_ != workspace;
     if (workspace == Workspace::Postprocess) {
         if (meshOnlyPreview_ || solving_ || !loadSavedResults())
             return false;
@@ -419,8 +548,12 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
         displacementFingerprint_.clear();
     }
     workspace_ = workspace;
+    if (workspace_ == Workspace::Postprocess)
+        syncModelStepToResult();
     updateActionStates();
     updateResultDisplay();
+    if (changed)
+        refreshConditionSymbols();
     return true;
 }
 
@@ -433,6 +566,10 @@ void MainWindow::updateActionStates() {
     viewResultsAction_->setEnabled(hasFullModel && hasResultFile && !solving_);
     pickNodeAction_->setEnabled(hasModel);
     pickElementAction_->setEnabled(hasModel);
+    modelStepCombo_->setEnabled(hasFullModel);
+    showLoadsAction_->setEnabled(hasFullModel);
+    showBoundariesAction_->setEnabled(hasFullModel);
+    edgeWaveAction_->setEnabled(hasModel);
     solveAction_->setToolTip(solving_ ? tr("正在求解并保存结果…") : tr("求解并保存结果 · F5"));
     viewResultsAction_->setChecked(workspace_ == Workspace::Postprocess && componentCombo_->currentIndex() >= 0 &&
                                    contourCheck_->isChecked());
@@ -567,6 +704,19 @@ void MainWindow::onOpenFile() {
         const auto existingResult = QFileInfo(resultFilePath_).isFile() ? resultFilePath_ : legacyResultPath_;
         switchWorkspace(Workspace::Preprocess);
         viewport_->setMesh(modelGrid_, true, true);
+        {
+            const QSignalBlocker block(modelStepCombo_);
+            modelStepCombo_->clear();
+            modelStepCombo_->setPlaceholderText(meshOnlyPreview_ ? tr("仅预览网格") : tr("未加载模型"));
+            if (!meshOnlyPreview_) {
+                for (const auto &step : currentModel_.steps)
+                    modelStepCombo_->addItem(QString::fromStdString(step.name));
+                if (currentModel_.steps.empty())
+                    modelStepCombo_->addItem(QStringLiteral("Step-1"));
+                modelStepCombo_->setCurrentIndex(0);
+            }
+        }
+        refreshConditionSymbols();
         setWindowTitle(tr("CAEStudio — %1").arg(workingDirectory_));  // 更新窗口标题
         appendLog(tr("工作目录: %1").arg(workingDirectory_));  // 更新日志
         appendLog(tr("已加载模型: %1").arg(inputFilePath_));  // 更新日志
@@ -632,7 +782,8 @@ bool MainWindow::loadSavedResults() {
             if (!step.frames.empty())
                 lastWithResults = stepCombo_->count() - 1;
         }
-        stepCombo_->setCurrentIndex(lastWithResults);
+        const int current = stepCombo_->findText(modelStepCombo_->currentText());
+        stepCombo_->setCurrentIndex(current >= 0 ? current : lastWithResults);
     }
     if (!showResultStep()) {
         resultGrid_ = nullptr;
@@ -689,6 +840,10 @@ bool MainWindow::showResultStep() {
     const int component = componentCombo_->findData(previousComponent);
     if (component >= 0)
         componentCombo_->setCurrentIndex(component);
+    if (success && workspace_ == Workspace::Postprocess) {
+        syncModelStepToResult();
+        refreshConditionSymbols();
+    }
     return success;
 }
 

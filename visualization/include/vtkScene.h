@@ -1,13 +1,16 @@
 #pragma once
 
-#include "MeshData.h"
+#include "ConditionSymbols.h"
 
+#include <array>
 #include <optional>
 #include <vtkSmartPointer.h>
 
 class vtkActor;
+class vtkActor2D;
 class vtkRenderer;
 class vtkUnstructuredGrid;
+class vtkPolyData;
 class vtkScalarBarActor;
 class vtkTextActor;
 
@@ -18,7 +21,7 @@ class vtkTextActor;
 class vtkScene {
 public:
     vtkScene();
-    ~vtkScene() = default;
+    ~vtkScene();
 
     /**
      * @brief 获取渲染器
@@ -27,6 +30,8 @@ public:
     vtkRenderer *renderer() const;
 
     void setMesh(vtkUnstructuredGrid *grid, bool resetView = true);
+    void setConditionSymbols(const ConditionSymbols &symbols);
+    void setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries);
 
     bool setContour(const char *arrayName, const char *title, bool showLegend = true, const char *legendFooter = nullptr);
     void setLegendBottomInset(double inset);
@@ -46,6 +51,7 @@ public:
      * @brief 设置沿网格边线传播的波纹相位，0 和 1 对应同一帧
      */
     void setEdgeWavePhase(double phase, double strength = 1.0);
+    bool setEdgeWaveVisible(bool visible);
 
     /**
      * @brief 清除场景
@@ -91,12 +97,12 @@ private:
      */
     void highlightNode(vtkIdType pointId);
 
-    /**
-     * @brief 构建普通边线和波纹
-     * @param showImmediately 是否在构建后立即显示边线和波纹
-     */
-    void buildMeshEdges(bool showImmediately);
+    void buildMeshEdges();
+    void buildEdgeWave(vtkPolyData *edges);
     void updateLegendPosition();
+    void updateConditionOverlays();
+    void updateLoadLabels(int width, int height);
+    void updateBoundarySymbols(const std::array<int, 4> &viewport);
 
 private:
     /// @brief 渲染器
@@ -107,6 +113,32 @@ private:
 
     /// @brief 网格
     vtkSmartPointer<vtkUnstructuredGrid> grid_;
+    vtkSmartPointer<vtkActor2D> loadSymbols_;
+    vtkSmartPointer<vtkActor2D> loadValues_;
+    vtkSmartPointer<vtkPolyData> loadLabelData_;
+    struct LoadLabel {
+        std::array<double, 3> point;
+        double force;
+        bool repeated = false;
+    };
+    std::vector<LoadLabel> loadLabels_;
+    std::vector<std::size_t> shownLoadLabels_;
+    vtkSmartPointer<vtkActor2D> boundarySymbols_;
+    vtkSmartPointer<vtkPolyData> boundaryGeometry_;
+    struct BoundaryNode {
+        std::array<double, 3> point;
+        unsigned int directions;
+    };
+    std::vector<BoundaryNode> boundaryNodes_;
+    struct OverlayView {
+        vtkMTimeType cameraTime = 0;
+        std::array<int, 4> viewport{};
+
+        bool operator==(const OverlayView &other) const { return cameraTime == other.cameraTime && viewport == other.viewport; }
+    };
+    unsigned long conditionObserver_ = 0;
+    OverlayView loadLabelView_;
+    OverlayView boundaryView_;
 
     /// @brief 标量对象
     vtkSmartPointer<vtkScalarBarActor> scalarBar_;

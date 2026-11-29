@@ -36,6 +36,7 @@ find_package(VTK CONFIG REQUIRED COMPONENTS
   RenderingOpenGL2
   InteractionWidgets
   RenderingAnnotation
+  RenderingLabel
 )
 message(STATUS "Qt6_DIR: ${Qt6_DIR}")
 message(STATUS "VTK_DIR: ${VTK_DIR}")
@@ -109,6 +110,7 @@ target_link_libraries(CAEStudio PRIVATE
   VTK::RenderingOpenGL2
   VTK::InteractionWidgets
   VTK::RenderingAnnotation
+  VTK::RenderingLabel
   VTK::FiltersCore # 链接单元与边线提取模块
 )
 

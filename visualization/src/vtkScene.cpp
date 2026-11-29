@@ -1,49 +1,180 @@
 #include "vtkScene.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <queue>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include <QStandardPaths>
+
 #include <vtkActor.h>
+#include <vtkActor2D.h>
 #include <vtkAxesActor.h>
+#include <vtkCamera.h>
 #include <vtkCellArray.h>
 #include <vtkCellData.h>
 #include <vtkCellPicker.h>
 #include <vtkCellType.h>
+#include <vtkCommand.h>
 #include <vtkCoordinate.h>
 #include <vtkDataSetMapper.h>
 #include <vtkDiscretizableColorTransferFunction.h>
 #include <vtkDoubleArray.h>
 #include <vtkExtractCells.h>
 #include <vtkExtractEdges.h>
+#include <vtkLabelPlacementMapper.h>
 #include <vtkLookupTable.h>
+#include <vtkMatrix4x4.h>
+#include <vtkNew.h>
 #include <vtkOrientationMarkerWidget.h>
 #include <vtkPointData.h>
 #include <vtkPointPicker.h>
+#include <vtkPointSetToLabelHierarchy.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper.h>
+#include <vtkPolyDataMapper2D.h>
 #include <vtkProperty.h>
+#include <vtkProperty2D.h>
 #include <vtkRenderer.h>
 #include <vtkScalarBarActor.h>
 #include <vtkShaderProperty.h>
+#include <vtkStringArray.h>
 #include <vtkTextActor.h>
 #include <vtkTextProperty.h>
 #include <vtkTubeFilter.h>
 #include <vtkTypeInt64Array.h>
 #include <vtkUniforms.h>
+#include <vtkUnsignedCharArray.h>
 #include <vtkUnstructuredGrid.h>
+
+namespace {
+using Point = std::array<double, 3>;
+
+Point shifted(Point point, int axis, double distance) {
+    point[axis] += distance;
+    return point;
+}
+
+class SymbolGeometry {
+public:
+    void mark(const Point &point) {
+        const auto id = points_->InsertNextPoint(point.data());
+        vertices_->InsertNextCell(1, &id);
+    }
+
+    void arrow(const Point &tip, int direction, double length) {
+        const auto head = shifted(tip, direction, -0.28 * length);
+        line({shifted(tip, direction, -length), tip});
+        for (int axis : {(direction + 1) % 3, (direction + 2) % 3}) {
+            const double width = 0.12 * std::abs(length);
+            line({shifted(head, axis, width), tip, shifted(head, axis, -width)});
+        }
+    }
+
+    vtkSmartPointer<vtkActor2D> actor(double r, double g, double b) {
+        if (points_->GetNumberOfPoints() == 0)
+            return nullptr;
+        vtkNew<vtkPolyData> data;
+        data->SetPoints(points_);
+        data->SetVerts(vertices_);
+        data->SetLines(lines_);
+        vtkNew<vtkCoordinate> world;
+        world->SetCoordinateSystemToWorld();
+        vtkNew<vtkPolyDataMapper2D> mapper;
+        mapper->SetInputData(data);
+        mapper->SetTransformCoordinate(world);
+        mapper->TransformCoordinateUseDoubleOn();
+        auto actor = vtkSmartPointer<vtkActor2D>::New();
+        actor->SetMapper(mapper);
+        actor->GetProperty()->SetColor(r, g, b);
+        actor->GetProperty()->SetLineWidth(1.5);
+        actor->GetProperty()->SetPointSize(3.5);
+        actor->GetProperty()->SetDisplayLocationToForeground();
+        actor->PickableOff();
+        actor->SetVisibility(false);
+        return actor;
+    }
+
+    SymbolGeometry() { points_->SetDataTypeToDouble(); }
+
+private:
+    void line(std::initializer_list<Point> points) {
+        lines_->InsertNextCell(static_cast<int>(points.size()));
+        for (const auto &point : points)
+            lines_->InsertCellPoint(points_->InsertNextPoint(point.data()));
+    }
+
+    vtkNew<vtkPoints> points_;
+    vtkNew<vtkCellArray> vertices_;
+    vtkNew<vtkCellArray> lines_;
+};
+
+vtkSmartPointer<vtkActor2D> makeLoadLabels(vtkPolyData *data) {
+    vtkNew<vtkPointSetToLabelHierarchy> hierarchy;
+    hierarchy->SetInputData(data);
+    hierarchy->SetLabelArrayName("ForceLabel");
+    hierarchy->SetPriorityArrayName("ForcePriority");
+    auto *font = hierarchy->GetTextProperty();
+    const auto timesNewRoman = QStandardPaths::locate(QStandardPaths::FontsLocation, QStringLiteral("timesi.ttf"));
+    if (timesNewRoman.isEmpty()) {
+        font->SetFontFamilyToTimes();
+    } else {
+        font->SetFontFamily(VTK_FONT_FILE);
+        font->SetFontFile(timesNewRoman.toUtf8().constData());
+    }
+    font->SetFontSize(13);
+    font->ItalicOn();
+    font->SetColor(0.0, 0.0, 0.0);
+    font->ShadowOff();
+    font->SetBackgroundOpacity(0.0);
+    vtkNew<vtkLabelPlacementMapper> mapper;
+    mapper->SetInputConnection(hierarchy->GetOutputPort());
+    mapper->UseDepthBufferOff();
+    mapper->PlaceAllLabelsOff();
+    mapper->SetMaximumLabelFraction(0.22);
+    mapper->SetShapeToNone();
+    mapper->SetBackgroundOpacity(0.0);
+    auto actor = vtkSmartPointer<vtkActor2D>::New();
+    actor->SetMapper(mapper);
+    actor->GetProperty()->SetDisplayLocationToForeground();
+    actor->PickableOff();
+    actor->SetVisibility(false);
+    return actor;
+}
+
+struct LoadLabelCell {
+    int column;
+    int row;
+    double force;
+
+    bool operator==(const LoadLabelCell &other) const {
+        return column == other.column && row == other.row && force == other.force;
+    }
+};
+
+struct LoadLabelCellHash {
+    std::size_t operator()(const LoadLabelCell &cell) const {
+        const auto position = static_cast<std::size_t>(cell.column) * 73856093u ^ static_cast<std::size_t>(cell.row) * 19349663u;
+        return position ^ std::hash<double>{}(cell.force);
+    }
+};
+}  // namespace
 
 vtkScene::vtkScene() : renderer_(vtkSmartPointer<vtkRenderer>::New()) {
     renderer_->GradientBackgroundOn();  // 渐变背景
     renderer_->SetBackground(0.95, 0.975, 0.98);  // 下方柔和冷白，与日志渐变衔接
     renderer_->SetBackground2(1.0, 1.0, 1.0);  // 上方白色
+    conditionObserver_ = renderer_->AddObserver(vtkCommand::StartEvent, this, &vtkScene::updateConditionOverlays);
     // renderer_->SetBackground(0.043, 0.071, 0.125);
     // renderer_->SetBackground2(0.106, 0.169, 0.251);
 }
+
+vtkScene::~vtkScene() { renderer_->RemoveObserver(conditionObserver_); }
 
 vtkRenderer *vtkScene::renderer() const { return renderer_.GetPointer(); }
 
@@ -61,12 +192,260 @@ void vtkScene::setMesh(vtkUnstructuredGrid *grid, bool resetView) {
     meshActor_->SetMapper(mapper);
     meshActor_->GetProperty()->EdgeVisibilityOff();
     renderer_->AddActor(meshActor_);
-    buildMeshEdges(true);
+    buildMeshEdges();
     setMeshRevealProgress(1.0);
     if (resetView)
         resetCamera();
     else
         renderer_->ResetCameraClippingRange();
+}
+
+void vtkScene::setConditionSymbols(const ConditionSymbols &symbols) {
+    for (auto *actor : {&loadSymbols_, &loadValues_, &boundarySymbols_}) {
+        if (*actor)
+            renderer_->RemoveActor2D(*actor);
+        *actor = nullptr;
+    }
+    boundaryNodes_.clear();
+    boundaryGeometry_ = nullptr;
+    boundaryView_ = {};
+    loadLabels_.clear();
+    shownLoadLabels_.clear();
+    loadLabelData_ = nullptr;
+    loadLabelView_ = {};
+    if (!grid_ || symbols.empty())
+        return;
+    auto *nodeIds = vtkTypeInt64Array::SafeDownCast(grid_->GetPointData()->GetArray("NodeIds"));
+    if (!nodeIds)
+        return;
+    double bounds[6];
+    grid_->GetBounds(bounds);
+    const double span = std::max({bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]});
+    if (!std::isfinite(span) || span <= 0.0)
+        return;
+
+    double maximumForce = 0.0;
+    for (const auto &entry : symbols)
+        for (const double force : entry.second.forces)
+            if (std::isfinite(force))
+                maximumForce = std::max(maximumForce, std::abs(force));
+
+    SymbolGeometry loads;
+    std::unordered_map<double, std::size_t> forceCounts;
+    for (vtkIdType index = 0; index < nodeIds->GetNumberOfTuples(); ++index) {
+        const auto found = symbols.find(nodeIds->GetValue(index));
+        if (found == symbols.end())
+            continue;
+        const auto &symbol = found->second;
+        Point node;
+        grid_->GetPoint(index, node.data());
+        bool hasLoad = false;
+        for (int axis = 0; axis < 3; ++axis) {
+            const double force = symbol.forces[axis];
+            if (std::isfinite(force) && force != 0.0) {
+                const double length = std::copysign(span * 0.07 * std::max(0.28, std::abs(force) / maximumForce), force);
+                loads.arrow(node, axis, length);
+                loadLabels_.push_back({shifted(node, axis, -0.86 * length), force});
+                ++forceCounts[force];
+                hasLoad = true;
+            }
+        }
+        if (hasLoad)
+            loads.mark(node);
+        unsigned int directions = 0;
+        for (std::size_t dof = 0; dof < symbol.prescribed.size(); ++dof)
+            if (symbol.prescribed[dof])
+                directions |= 1u << dof;
+        if (directions != 0)
+            boundaryNodes_.push_back({node, directions});
+    }
+    loadSymbols_ = loads.actor(39.0 / 255.0, 107.0 / 255.0, 189.0 / 255.0);
+    if (!loadLabels_.empty()) {
+        for (auto &label : loadLabels_)
+            label.repeated = forceCounts.at(label.force) > 1;
+        loadLabelData_ = vtkSmartPointer<vtkPolyData>::New();
+        vtkNew<vtkPoints> points;
+        points->SetDataTypeToDouble();
+        loadLabelData_->SetPoints(points);
+        vtkNew<vtkStringArray> labels;
+        labels->SetName("ForceLabel");
+        loadLabelData_->GetPointData()->AddArray(labels);
+        vtkNew<vtkDoubleArray> priorities;
+        priorities->SetName("ForcePriority");
+        loadLabelData_->GetPointData()->AddArray(priorities);
+        loadValues_ = makeLoadLabels(loadLabelData_);
+    }
+    if (!boundaryNodes_.empty()) {
+        boundaryGeometry_ = vtkSmartPointer<vtkPolyData>::New();
+        vtkNew<vtkPolyDataMapper2D> mapper;
+        mapper->SetInputData(boundaryGeometry_);
+        mapper->SetScalarModeToUsePointData();
+        mapper->SetColorModeToDirectScalars();
+        boundarySymbols_ = vtkSmartPointer<vtkActor2D>::New();
+        boundarySymbols_->SetMapper(mapper);
+        boundarySymbols_->GetProperty()->SetLineWidth(1.25);
+        boundarySymbols_->GetProperty()->SetDisplayLocationToForeground();
+        boundarySymbols_->PickableOff();
+        boundarySymbols_->SetVisibility(false);
+    }
+    for (auto *actor : {loadSymbols_.GetPointer(), boundarySymbols_.GetPointer(), loadValues_.GetPointer()})
+        if (actor)
+            renderer_->AddActor2D(actor);
+}
+
+void vtkScene::setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries) {
+    if (loadSymbols_)
+        loadSymbols_->SetVisibility(loadMode != LoadDisplayMode::Hidden);
+    if (loadValues_)
+        loadValues_->SetVisibility(loadMode == LoadDisplayMode::Values);
+    if (boundarySymbols_)
+        boundarySymbols_->SetVisibility(showBoundaries);
+}
+
+void vtkScene::updateConditionOverlays() {
+    const bool showValues = loadValues_ && loadValues_->GetVisibility();
+    const bool showBoundaries = boundarySymbols_ && boundarySymbols_->GetVisibility();
+    if ((!showValues && !showBoundaries) || !renderer_->GetRenderWindow())
+        return;
+    const auto *size = renderer_->GetSize();
+    if (size[0] <= 0 || size[1] <= 0)
+        return;
+    const auto *origin = renderer_->GetOrigin();
+    const OverlayView view{renderer_->GetActiveCamera()->GetMTime(), {origin[0], origin[1], size[0], size[1]}};
+    if (showValues && !(loadLabelView_ == view)) {
+        updateLoadLabels(size[0], size[1]);
+        loadLabelView_ = view;
+    }
+    if (showBoundaries && !(boundaryView_ == view)) {
+        updateBoundarySymbols(view.viewport);
+        boundaryView_ = view;
+    }
+}
+
+void vtkScene::updateLoadLabels(int width, int height) {
+    constexpr double radius = 48.0;
+    auto *projection = renderer_->GetActiveCamera()->GetCompositeProjectionTransformMatrix(renderer_->GetTiledAspectRatio(), 0.0, 1.0);
+    std::unordered_multimap<LoadLabelCell, std::array<double, 2>, LoadLabelCellHash> occupied;
+    std::vector<std::size_t> shown;
+    for (std::size_t i = 0; i < loadLabels_.size(); ++i) {
+        const auto &label = loadLabels_[i];
+        const double world[]{label.point[0], label.point[1], label.point[2], 1.0};
+        double clip[4];
+        projection->MultiplyPoint(world, clip);
+        if (!(clip[3] > 0.0 && clip[2] >= 0.0 && clip[2] <= clip[3] &&
+              std::abs(clip[0]) <= clip[3] && std::abs(clip[1]) <= clip[3]))
+            continue;
+
+        if (label.repeated) {
+            const double x = (clip[0] / clip[3] + 1.0) * width * 0.5;
+            const double y = (clip[1] / clip[3] + 1.0) * height * 0.5;
+            const int column = static_cast<int>(x / radius);
+            const int row = static_cast<int>(y / radius);
+            bool nearby = false;
+            // 查相邻格，避免同值荷载仅因落在网格两侧而重复标注。
+            for (int dx = -1; dx <= 1 && !nearby; ++dx) {
+                for (int dy = -1; dy <= 1 && !nearby; ++dy) {
+                    const auto [first, last] = occupied.equal_range({column + dx, row + dy, label.force});
+                    nearby = std::any_of(first, last, [x, y](const auto &entry) {
+                        const auto &point = entry.second;
+                        const double horizontal = x - point[0];
+                        const double vertical = y - point[1];
+                        return horizontal * horizontal + vertical * vertical <= radius * radius;
+                    });
+                }
+            }
+            if (nearby)
+                continue;
+            occupied.emplace(LoadLabelCell{column, row, label.force}, std::array{x, y});
+        }
+        shown.push_back(i);
+    }
+    if (shown == shownLoadLabels_)
+        return;
+
+    auto *points = loadLabelData_->GetPoints();
+    auto *labels = vtkStringArray::SafeDownCast(loadLabelData_->GetPointData()->GetAbstractArray("ForceLabel"));
+    auto *priorities = loadLabelData_->GetPointData()->GetArray("ForcePriority");
+    const auto count = static_cast<vtkIdType>(shown.size());
+    points->SetNumberOfPoints(count);
+    labels->SetNumberOfValues(count);
+    priorities->SetNumberOfTuples(count);
+    vtkIdType row = 0;
+    for (const auto index : shown) {
+        const auto &label = loadLabels_[index];
+        char digits[std::numeric_limits<double>::max_exponent10 + 5];
+        const int precision = std::trunc(label.force) == label.force ? 0 : 2;
+        const auto number = std::to_chars(digits, digits + sizeof(digits), label.force, std::chars_format::fixed, precision);
+        points->SetPoint(row, label.point.data());
+        labels->SetValue(row, std::string(digits, number.ptr));
+        priorities->SetComponent(row, 0, std::abs(label.force));
+        ++row;
+    }
+    points->Modified();
+    labels->Modified();
+    priorities->Modified();
+    loadLabelData_->Modified();
+    shownLoadLabels_ = std::move(shown);
+}
+
+void vtkScene::updateBoundarySymbols(const std::array<int, 4> &viewport) {
+    // 屏幕上固定尺寸，旋转模型时分区方向保持稳定。
+    constexpr double halfSqrt3 = 0.8660254037844386;
+    constexpr double radius = 9.0;
+    constexpr std::array<std::array<double, 2>, NodalBoundary::dofCount> hex{{
+        {0.0, 1.0}, {-halfSqrt3, 0.5}, {-halfSqrt3, -0.5}, {0.0, -1.0}, {halfSqrt3, -0.5}, {halfSqrt3, 0.5}}};
+    // 自由度顺序为右侧从上到下 U1–U3，再到左侧从上到下 R1–R3。
+    constexpr std::array<std::size_t, NodalBoundary::dofCount> sectorsByDof{5, 4, 3, 0, 1, 2};
+    using Color = std::array<unsigned char, 3>;
+    constexpr Color constrained{23, 63, 112};
+    constexpr Color border{38, 67, 83};
+    constexpr Color inactive{220, 230, 239};
+    vtkNew<vtkPoints> points;
+    vtkNew<vtkCellArray> outlines;
+    vtkNew<vtkCellArray> polygons;
+    vtkNew<vtkUnsignedCharArray> colors;
+    colors->SetNumberOfComponents(3);
+
+    for (const auto &node : boundaryNodes_) {
+        renderer_->SetWorldPoint(node.point[0], node.point[1], node.point[2], 1.0);
+        renderer_->WorldToDisplay();
+        const auto *display = renderer_->GetDisplayPoint();
+        const double x = display[0] - viewport[0];
+        const double y = display[1] - viewport[1];
+        if (display[2] < 0.0 || display[2] > 1.0 || x < -radius || y < -radius ||
+            x > viewport[2] + radius || y > viewport[3] + radius)
+            continue;
+        std::array<vtkIdType, 7> outline;
+        for (std::size_t i = 0; i < hex.size(); ++i) {
+            outline[i] = points->InsertNextPoint(x + radius * hex[i][0], y + radius * hex[i][1], 0.0);
+            colors->InsertNextTypedTuple(border.data());
+        }
+        outline.back() = outline.front();
+        outlines->InsertNextCell(outline.size(), outline.data());
+        for (std::size_t i = 0; i < 3; ++i) {
+            const vtkIdType divider[]{outline[i], outline[i + 3]};
+            outlines->InsertNextCell(2, divider);
+        }
+
+        for (std::size_t dof = 0; dof < sectorsByDof.size(); ++dof) {
+            const auto sector = sectorsByDof[dof];
+            const auto &a = hex[sector];
+            const auto &b = hex[(sector + 1) % hex.size()];
+            const std::array centroid{(a[0] + b[0]) / 3.0, (a[1] + b[1]) / 3.0};
+            const auto &color = (node.directions & (1u << dof)) != 0 ? constrained : inactive;
+            polygons->InsertNextCell(3);
+            for (const auto &vertex : {std::array{0.0, 0.0}, a, b}) {
+                const double vx = 0.91 * vertex[0] + 0.09 * centroid[0];
+                const double vy = 0.91 * vertex[1] + 0.09 * centroid[1];
+                polygons->InsertCellPoint(points->InsertNextPoint(x + radius * vx, y + radius * vy, 0.0));
+                colors->InsertNextTypedTuple(color.data());
+            }
+        }
+    }
+    boundaryGeometry_->SetPoints(points);
+    boundaryGeometry_->SetLines(outlines);
+    boundaryGeometry_->SetPolys(polygons);
+    boundaryGeometry_->GetPointData()->SetScalars(colors);
 }
 
 bool vtkScene::setContour(const char *arrayName, const char *title, bool showLegend, const char *legendFooter) {
@@ -235,6 +614,7 @@ void vtkScene::clearContour() {
 void vtkScene::clear() {
     // 1. 清除高亮
     clearHighlight();
+    setConditionSymbols({});
     // 2. 移除渲染器中的所有对象
     if (meshActor_)
         renderer_->RemoveActor(meshActor_);
@@ -375,24 +755,34 @@ void vtkScene::setMeshRevealProgress(double progress) {
     meshActor_->GetProperty()->SetDiffuse(0.60 * t);  // 漫反射系数
     meshActor_->GetProperty()->SetSpecular(0.12 * t);  // 镜面反射系数
     meshActor_->GetProperty()->SetSpecularPower(24.0);  // 镜面高光集中程度
-    // 3. 导入与常驻动画共用边线actor, 保持线宽和深度偏移一致
-    if (edgeActor_) {
-        edgeActor_->SetVisibility(true);
+    if (edgeActor_)
         edgeActor_->GetProperty()->SetColor(edge);
-        edgeWaveActor_->SetVisibility(t >= 1.0);  // 导入完成后才显示波纹
-        edgeWaveActor_->GetShaderProperty()->GetVertexCustomUniforms()->SetUniformf("waveStrength", 0.0f);  // 把波纹强度归零
-    }
 }
 
-void vtkScene::buildMeshEdges(bool showImmediately) {
+void vtkScene::buildMeshEdges() {
     // 1. 提取所有边线
     auto extract = vtkSmartPointer<vtkExtractEdges>::New();
     extract->SetInputData(grid_);
     extract->Update();
     auto *edges = extract->GetOutput();
-    const vtkIdType count = edges->GetNumberOfPoints();
-    if (count == 0 || edges->GetNumberOfLines() == 0)
+    if (edges->GetNumberOfPoints() == 0 || edges->GetNumberOfLines() == 0)
         return;
+    auto mapper = vtkSmartPointer<vtkPolyDataMapper>::New();
+    mapper->SetInputData(edges);
+    mapper->ScalarVisibilityOff();
+    vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
+    mapper->SetRelativeCoincidentTopologyLineOffsetParameters(0.0, -1.0);
+    edgeActor_ = vtkSmartPointer<vtkActor>::New();
+    edgeActor_->SetMapper(mapper);
+    edgeActor_->GetProperty()->SetColor(0.0, 0.0, 0.0);
+    edgeActor_->GetProperty()->SetLineWidth(1.5);
+    edgeActor_->GetProperty()->LightingOff();
+    edgeActor_->PickableOff();
+    renderer_->AddActor(edgeActor_);
+}
+
+void vtkScene::buildEdgeWave(vtkPolyData *edges) {
+    const auto count = edges->GetNumberOfPoints();
     // 2. 构建邻接表
     using Neighbor = std::pair<vtkIdType, double>;  // 相邻点id和距离
     std::vector<std::vector<Neighbor>> adjacency(static_cast<std::size_t>(count));  // 邻接表
@@ -433,22 +823,7 @@ void vtkScene::buildMeshEdges(bool showImmediately) {
             }
         }
     }
-    // 4. 创建普通边线actor
     const double maxDistance = *std::max_element(distance.begin(), distance.end());
-    auto mapper = vtkSmartPointer<vtkPolyDataMapper>::New();
-    mapper->SetInputData(edges);  // 输入原始边线数据
-    mapper->ScalarVisibilityOff();
-    vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();
-    mapper->SetRelativeCoincidentTopologyLineOffsetParameters(0.0, -1.0);
-    edgeActor_ = vtkSmartPointer<vtkActor>::New();
-    edgeActor_->SetMapper(mapper);
-    edgeActor_->GetProperty()->SetColor(0.0, 0.0, 0.0);  // rgb(0,0,0)
-    edgeActor_->GetProperty()->SetLineWidth(1.5);
-    edgeActor_->GetProperty()->LightingOff();
-    edgeActor_->PickableOff();  // 禁止此装饰性边线参与拾取
-    edgeActor_->SetVisibility(showImmediately);
-    renderer_->AddActor(edgeActor_);
-    // 5. 创建波纹actor
     const int segments = static_cast<int>(std::clamp<vtkIdType>(200000 / edges->GetNumberOfLines(), 2, 24));
     auto wavePoints = vtkSmartPointer<vtkPoints>::New();
     wavePoints->SetDataTypeToDouble();
@@ -523,8 +898,18 @@ void vtkScene::buildMeshEdges(bool showImmediately) {
                                        "#undef vertexMC\n",
                                        false);
     edgeWaveActor_->PickableOff();  // 禁止此装饰性波纹参与拾取
-    edgeWaveActor_->SetVisibility(showImmediately);
     renderer_->AddActor(edgeWaveActor_);
+}
+
+bool vtkScene::setEdgeWaveVisible(bool visible) {
+    if (visible && !edgeWaveActor_ && edgeActor_) {
+        auto *mapper = vtkPolyDataMapper::SafeDownCast(edgeActor_->GetMapper());
+        buildEdgeWave(mapper->GetInput());
+    }
+    if (!edgeWaveActor_)
+        return false;
+    edgeWaveActor_->SetVisibility(visible);
+    return visible;
 }
 
 void vtkScene::setEdgeWavePhase(double phase, double strength) {

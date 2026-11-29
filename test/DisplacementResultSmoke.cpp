@@ -9,19 +9,34 @@
 #include "vtkScene.h"
 
 #include <QFile>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include <vtkCellData.h>
+#include <vtkCellArray.h>
 #include <vtkDataArray.h>
 #include <vtkDoubleArray.h>
 #include <vtkActor2DCollection.h>
+#include <vtkActorCollection.h>
+#include <vtkAlgorithmOutput.h>
+#include <vtkCamera.h>
+#include <vtkCommand.h>
+#include <vtkLabelPlacementMapper.h>
 #include <vtkNew.h>
 #include <vtkPointData.h>
+#include <vtkPointSetToLabelHierarchy.h>
 #include <vtkPoints.h>
+#include <vtkPolyData.h>
+#include <vtkPolyDataMapper2D.h>
+#include <vtkProperty2D.h>
 #include <vtkRenderer.h>
+#include <vtkRenderWindow.h>
 #include <vtkScalarBarActor.h>
 #include <vtkScalarsToColors.h>
+#include <vtkStringArray.h>
+#include <vtkTextProperty.h>
 #include <vtkTypeInt64Array.h>
+#include <vtkUnsignedCharArray.h>
 #include <vtkUnstructuredGrid.h>
 
 #include <algorithm>
@@ -276,7 +291,7 @@ void checkStepResults(const std::filesystem::path &beamPath) {
     const auto &beamSteps = beam.model.steps;
     expect(beamSteps.size() == 6 && beamSteps.front().type == AnalysisType::Frequency &&
                beamSteps.front().name == "MODES" && beamSteps.front().output.fields.displacement &&
-               beamSteps.back().name == "LOAD_SPAN_RIGHT" && beamSteps.back().boundaries.size() == 5 &&
+               beamSteps.back().name == "LOAD_SPAN_RIGHT" && beamSteps.back().boundaries.size() == 7 &&
                beamSteps.back().output.fields.displacement && beamSteps.back().output.fields.reaction &&
                beamSteps.back().output.fields.strain && beamSteps.back().output.fields.stress,
            "Beam step, boundary or output data did not import");
@@ -306,7 +321,9 @@ void checkStepResults(const std::filesystem::path &beamPath) {
 1000, 0.25
 *Solid Section, elset=Body, material=Solid
 *Boundary
-Left, 1, 3
+Left, 1, 4
+1, 6, 6, 0.25
+2, 5
 *Step, name=Apply, nlgeom=YES
 *Static
 1, 2
@@ -318,6 +335,8 @@ U
 *End Step
 *Step, name=Modify
 *Static
+*Boundary, op=MOD
+2, 5, 5, 0.5
 *Cload, op=MOD
 right, 1, 4
 *Output, field
@@ -326,6 +345,8 @@ RF
 *End Step
 *Step, name=Replace
 *Static
+*Boundary, op=NEW
+Left, 1, 3
 *Cload, op=NEW
 3, 1, 1
 *Output, field
@@ -355,6 +376,173 @@ U, RF
         throw std::runtime_error("Multi-step import failed: " + model.error);
     expect(model.model.steps[2].loads.size() == 1 && model.model.steps[3].loads.size() == 1,
            "OP=NEW did not replace and propagate the load");
+    auto displayModel = model.model;
+    displayModel.nodeSets.at("Right").push_back(2);
+    const auto firstSymbols = vtkBuilder::buildConditionSymbols(displayModel, &displayModel.steps[0]);
+    const auto modifiedSymbols = vtkBuilder::buildConditionSymbols(displayModel, &displayModel.steps[1]);
+    const auto replacementSymbols = vtkBuilder::buildConditionSymbols(displayModel, &displayModel.steps[2]);
+    const auto legacySymbols = vtkBuilder::buildConditionSymbols(displayModel, nullptr);
+    expect(firstSymbols.size() == 8 && firstSymbols.at(2).forces[0] == 2.0 && modifiedSymbols.at(2).forces[0] == 4.0 &&
+               replacementSymbols.count(2) == 0 && replacementSymbols.at(3).forces[0] == 1.0 &&
+               replacementSymbols.at(1).prescribed[2] == 0.0 && !replacementSymbols.at(1).prescribed[3] &&
+               !replacementSymbols.at(1).prescribed[5] && legacySymbols.at(2).forces[0] == 2.0 &&
+               legacySymbols.at(1).prescribed[3] == 0.0 && firstSymbols.at(1).prescribed[5] == 0.25 &&
+               firstSymbols.at(2).prescribed[4] == 0.0 && modifiedSymbols.at(1).prescribed[5] == 0.25 &&
+               modifiedSymbols.at(2).prescribed[4] == 0.5,
+           "Step markers did not resolve inherited constraints, changed loads or duplicate set members");
+    const auto symbolGrid = vtkBuilder{}.build(displayModel.mesh);
+    expect(symbolGrid.success(), "Could not build grid for step markers");
+    vtkScene symbolScene;
+    symbolScene.setMesh(symbolGrid.grid);
+    auto *meshActors = symbolScene.renderer()->GetActors();
+    expect(meshActors->GetNumberOfItems() == 2, "Mesh setup created the optional edge wave");
+    expect(symbolScene.setEdgeWaveVisible(true), "Could not enable the edge wave");
+    meshActors = symbolScene.renderer()->GetActors();
+    meshActors->InitTraversal();
+    meshActors->GetNextActor();
+    auto *meshEdges = meshActors->GetNextActor();
+    auto *meshWave = meshActors->GetNextActor();
+    expect(meshActors->GetNumberOfItems() == 3 && meshWave && meshWave->GetVisibility(), "Enabling the wave did not show it");
+    symbolScene.setEdgeWaveVisible(false);
+    expect(meshEdges && meshEdges->GetVisibility() && !meshWave->GetVisibility(), "Disabling the wave also hid the regular mesh edges");
+    expect(symbolScene.setEdgeWaveVisible(true) && meshWave->GetVisibility() &&
+               symbolScene.renderer()->GetActors()->GetNumberOfItems() == 3,
+           "Re-enabling the wave replaced or duplicated the geometry");
+    symbolScene.setEdgeWaveVisible(false);
+    auto labeledSymbols = firstSymbols;
+    labeledSymbols.at(1).prescribed[1].reset();
+    labeledSymbols.at(1).prescribed[2] = 0.02;
+    labeledSymbols.at(2).forces[1] = -3.204;
+    symbolScene.setConditionSymbols(labeledSymbols);
+    symbolScene.setConditionVisibility(LoadDisplayMode::Arrows, false);
+    auto *markers = symbolScene.renderer()->GetActors2D();
+    markers->InitTraversal();
+    auto *loads = markers->GetNextActor2D();
+    auto *boundaries = markers->GetNextActor2D();
+    auto *values = markers->GetNextActor2D();
+    expect(markers->GetNumberOfItems() == 3 && loads && boundaries && values && loads->GetVisibility() && !loads->GetPickable() &&
+               !boundaries->GetVisibility() && !values->GetVisibility(),
+           "Load and boundary markers could not be toggled independently");
+    auto *loadStyle = loads->GetProperty();
+    const auto *loadColor = loadStyle->GetColor();
+    expect(loadStyle->GetLineWidth() == 1.5 && loadColor[2] > loadColor[1] && loadColor[1] > loadColor[0],
+           "The load arrows should use thin blue strokes");
+    auto *loadMapper = vtkPolyDataMapper2D::SafeDownCast(loads->GetMapper());
+    expect(loadMapper && loadMapper->GetInput(), "Load arrow geometry is missing");
+    auto *loadData = loadMapper->GetInput();
+    vtkIdType count{};
+    const vtkIdType *ids{};
+    loadData->GetLines()->GetCellAtId(0, count, ids);
+    expect(loadData->GetNumberOfVerts() == 4 && count == 2, "Unexpected geometry count for the loaded nodes");
+    double tail[3], tip[3];
+    loadData->GetPoint(ids[0], tail);
+    loadData->GetPoint(ids[1], tip);
+    expect(std::abs(tip[0] - tail[0] - 0.07 * 2.0 / 3.204) < 1e-9,
+           "The positive load arrow has an incorrect direction or length");
+    symbolScene.setConditionVisibility(LoadDisplayMode::Values, true);
+    expect(loads->GetVisibility() && boundaries->GetVisibility() && values->GetVisibility() && !values->GetPickable(),
+           "Value mode did not retain the arrows and independently show labels");
+    auto *labelMapper = vtkLabelPlacementMapper::SafeDownCast(values->GetMapper());
+    expect(labelMapper && labelMapper->GetInputConnection(0, 0), "Load value mapper is missing its input");
+    auto *hierarchy = vtkPointSetToLabelHierarchy::SafeDownCast(labelMapper->GetInputConnection(0, 0)->GetProducer());
+    expect(hierarchy && labelMapper->GetShape() == vtkLabelPlacementMapper::NONE &&
+               labelMapper->GetBackgroundOpacity() == 0.0 && hierarchy->GetTextProperty()->GetBackgroundOpacity() == 0.0,
+           "The force label should be floating text without a background");
+    const auto systemTimes = QStandardPaths::locate(QStandardPaths::FontsLocation, QStringLiteral("timesi.ttf"));
+    auto *font = hierarchy->GetTextProperty();
+    const bool expectedFont = systemTimes.isEmpty() ? font->GetFontFamily() == VTK_TIMES
+        : font->GetFontFamily() == VTK_FONT_FILE && QString::fromUtf8(font->GetFontFile()) == systemTimes;
+    expect(expectedFont, "The force label did not select Times New Roman or its Times fallback");
+    const auto *textColor = font->GetColor();
+    expect(font->GetFontSize() == 13 && font->GetItalic() && !font->GetShadow() &&
+               textColor[0] == 0.0 && textColor[1] == 0.0 && textColor[2] == 0.0,
+           "The load values should use small black italic text without a shadow");
+    auto *labelInput = vtkPolyData::SafeDownCast(hierarchy->GetInputDataObject(0, 0));
+    auto *labelText = labelInput ? vtkStringArray::SafeDownCast(labelInput->GetPointData()->GetAbstractArray("ForceLabel")) : nullptr;
+    expect(labelText && labelText->GetNumberOfValues() == 0, "Load labels were prepared before the scene rendered");
+
+    vtkNew<vtkRenderWindow> symbolWindow;
+    symbolWindow->SetSize(800, 600);
+    symbolWindow->AddRenderer(symbolScene.renderer());
+    symbolScene.resetCamera();
+    auto *symbolCamera = symbolScene.renderer()->GetActiveCamera();
+    symbolCamera->ParallelProjectionOn();
+    symbolCamera->SetParallelScale(8.0);
+    symbolScene.renderer()->InvokeEvent(vtkCommand::StartEvent);
+    expect(labelText->GetNumberOfValues() == 2, "Nearby repeated force labels should be shown only once");
+    expect(labelText->GetValue(0) == "2" && labelText->GetValue(1) == "-3.20",
+           "Force labels should show integers as-is and round fractional values to two decimal places");
+    const auto labelTime = labelInput->GetMTime();
+    symbolScene.renderer()->InvokeEvent(vtkCommand::StartEvent);
+    expect(labelInput->GetMTime() == labelTime, "An unchanged view rebuilt the load labels");
+    symbolCamera->SetParallelScale(1.0);
+    symbolScene.renderer()->InvokeEvent(vtkCommand::StartEvent);
+    expect(labelText->GetNumberOfValues() == 3 && labelText->GetValue(2) == "2",
+           "Zooming did not restore labels for the geographically separate equal forces");
+    auto *boundaryMapper = vtkPolyDataMapper2D::SafeDownCast(boundaries->GetMapper());
+    expect(boundaryMapper && boundaryMapper->GetInput(), "Displacement constraint geometry is missing");
+    auto *boundaryData = boundaryMapper->GetInput();
+    expect(boundaryData->GetNumberOfPolys() == 5 * 6 && boundaryData->GetNumberOfLines() == 5 * 4,
+           "Expected one outlined hexagon and six sectors per constrained node");
+    boundaryData->GetLines()->GetCellAtId(0, count, ids);
+    expect(count == 7 && ids[0] == ids[6], "A displacement constraint marker did not have six sides");
+    boundaryData->GetLines()->GetCellAtId(1, count, ids);
+    expect(count == 2, "The hexagon is missing its central divider");
+    double top[3], bottom[3];
+    boundaryData->GetPoint(ids[0], top);
+    boundaryData->GetPoint(ids[1], bottom);
+    expect(top[0] == bottom[0] && top[1] > bottom[1], "The central divider must run down the middle of the hexagon");
+    const double middleY = (top[1] + bottom[1]) / 2.0;
+    const double rowSpacing = (top[1] - bottom[1]) / 4.0;
+    for (int dof = 0; dof < NodalBoundary::dofCount; ++dof) {
+        boundaryData->GetPolys()->GetCellAtId(dof, count, ids);
+        expect(count == 3, "Expected triangular sectors");
+        double centerX = 0.0;
+        double centerY = 0.0;
+        for (vtkIdType vertex = 0; vertex < count; ++vertex) {
+            double point[3];
+            boundaryData->GetPoint(ids[vertex], point);
+            centerX += point[0] / 3.0;
+            centerY += point[1] / 3.0;
+        }
+        const bool right = dof < NodalBoundary::translationDofCount;
+        const double expectedY = middleY + (1 - dof % NodalBoundary::translationDofCount) * rowSpacing;
+        expect((centerX > top[0]) == right && std::abs(centerY - expectedY) < 1e-3,
+               "Expected U1–U3 on the right and R1–R3 on the left, both from top to bottom");
+    }
+    auto *sectorColors = vtkUnsignedCharArray::SafeDownCast(boundaryData->GetPointData()->GetScalars());
+    expect(sectorColors && sectorColors->GetNumberOfTuples() == boundaryData->GetNumberOfPoints(),
+           "The hexagon sectors are missing colors");
+    const auto color = [boundaryData, sectorColors](vtkIdType sector) {
+        std::array<unsigned char, 3> rgb{};
+        vtkIdType size{};
+        const vtkIdType *vertices{};
+        boundaryData->GetPolys()->GetCellAtId(sector, size, vertices);
+        sectorColors->GetTypedTuple(vertices[0], rgb.data());
+        return rgb;
+    };
+    const auto constrained = color(0);
+    const auto free = color(1);
+    expect(constrained == std::array<unsigned char, 3>{23, 63, 112} && free == std::array<unsigned char, 3>{220, 230, 239} &&
+               constrained == color(2) && constrained == color(3) && constrained == color(5) && free == color(4),
+           "Prescribed sectors should be dark blue and free sectors light gray-blue");
+    for (int dof = 0; dof < NodalBoundary::dofCount; ++dof)
+        expect(color(6 + dof) == (dof == 4 ? constrained : free), "An R2-only boundary colored the wrong sector");
+    for (int dof = 0; dof < NodalBoundary::dofCount; ++dof)
+        expect(color(12 + dof) == (dof < 4 ? constrained : free), "A U1–R1 boundary colored the wrong sectors");
+    symbolScene.setConditionVisibility(LoadDisplayMode::Hidden, true);
+    expect(!loads->GetVisibility() && !values->GetVisibility() && boundaries->GetVisibility(),
+           "Hiding the loads affected the displacement layer or left value labels");
+    symbolScene.setConditionSymbols(replacementSymbols);
+    markers = symbolScene.renderer()->GetActors2D();
+    markers->InitTraversal();
+    loads = markers->GetNextActor2D();
+    loadMapper = loads ? vtkPolyDataMapper2D::SafeDownCast(loads->GetMapper()) : nullptr;
+    expect(markers->GetNumberOfItems() == 3 && loadMapper && loadMapper->GetInput() && loadMapper->GetInput()->GetNumberOfVerts() == 1,
+           "Replacing the step left old load markers in the scene");
+    symbolScene.clear();
+    expect(symbolScene.renderer()->GetActors2D()->GetNumberOfItems() == 0, "Clearing the scene left condition markers attached");
+
     const auto steps = solveSteps(model.model, LinearStaticConstraintMethod::Reduction);
     expect(steps.size() == 6 && steps[0].frames.front().nodal.time == 2.0 &&
                steps[0].frames.front().nodal.displacements[3] > 0.0 &&
@@ -420,12 +608,13 @@ U, RF
     plastic.steps.resize(2);
     auto &loading = plastic.steps[0];
     loading.loads.clear();
+    const auto rightDisplacement = loading.boundaries.size();
     loading.boundaries.insert(loading.boundaries.end(), {{"Right", 1, 0.02}, {"Right", 2, 0.0}, {"Right", 3, 0.0}});
     loading.output.frequency = 0;
     auto &unloading = plastic.steps[1];
     unloading.loads.clear();
     unloading.boundaries = loading.boundaries;
-    unloading.boundaries[3].displacement = 0.0;
+    unloading.boundaries[rightDisplacement].displacement = 0.0;
     unloading.output.frequency = 3;
     const auto plasticResults = solveSteps(plastic, LinearStaticConstraintMethod::Reduction);
     const auto &unloadedFrames = plasticResults[1].frames;

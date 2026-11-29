@@ -49,11 +49,15 @@ private:
     void setupLogWidget();
     void appendLog(const QString &message);
     void setupCentral();
+    void setupStepSelector();
     void setupResultPopup();
     void setupToolPalettes();
     void layoutOverlays();
     void showElementInfo(MeshId elementId);
     void showNodeInfo(MeshId nodeId);
+    void refreshConditionSymbols();
+    void cycleLoadDisplay();
+    void syncModelStepToResult();
     bool switchWorkspace(Workspace workspace);
     void updateActionStates();
     bool loadSavedResults();
@@ -69,6 +73,8 @@ private:
     MeshViewport *viewport_ = nullptr;
     FloatingToolPalette *selectionPalette_ = nullptr;
     FloatingToolPalette *analysisPalette_ = nullptr;
+    QWidget *stepPanel_ = nullptr;
+    QComboBox *modelStepCombo_ = nullptr;
 
     QDialog *resultDialog_ = nullptr;
     QComboBox *stepCombo_ = nullptr;
@@ -89,6 +95,9 @@ private:
     QAction *viewResultsAction_ = nullptr;
     QAction *pickNodeAction_ = nullptr;
     QAction *pickElementAction_ = nullptr;
+    QAction *showLoadsAction_ = nullptr;
+    QAction *showBoundariesAction_ = nullptr;
+    QAction *edgeWaveAction_ = nullptr;
 
     Workspace workspace_ = Workspace::Preprocess;
     bool solving_ = false;
@@ -101,6 +110,8 @@ private:
     QByteArray inputFingerprint_;
     QByteArray displacementFingerprint_;
     FEModel currentModel_;
+    ConditionSymbols activeConditions_;
+    LoadDisplayMode loadDisplayMode_ = LoadDisplayMode::Hidden;
     vtkSmartPointer<vtkUnstructuredGrid> modelGrid_;
     vtkSmartPointer<vtkUnstructuredGrid> resultGrid_;
     std::vector<StepResult> resultSteps_;
