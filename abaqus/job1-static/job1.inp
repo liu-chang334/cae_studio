@@ -1595,4 +1595,6 @@ nSet-2, 1, 3, 0.
 *Output, field
 *Node Output
 U, RF
+*Element Output, directions=YES
+S, E
 *End Step

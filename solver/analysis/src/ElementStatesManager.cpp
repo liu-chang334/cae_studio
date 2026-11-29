@@ -22,7 +22,7 @@ ElementStatesManager::ElementStatesManager(const std::vector<AnalysisElement> &e
     }
 }
 
-void ElementStatesManager::updateTrial(const linalg::VectorX &displacements, double timeIncrement) {
+void ElementStatesManager::updateTrial(const linalg::VectorX &displacements, double timeIncrement, bool strainOnly) {
     if (displacements.size() != dofCount_ || !std::isfinite(timeIncrement) || timeIncrement < 0.0)
         throw std::invalid_argument("Invalid displacement vector or time increment for material state");
     for (std::size_t i = 0; i < elements_.size(); ++i) {
@@ -31,7 +31,7 @@ void ElementStatesManager::updateTrial(const linalg::VectorX &displacements, dou
         for (std::size_t j = 0; j < entry.globalDofs.size(); ++j)
             localDisplacements_[j] = displacements[entry.globalDofs[j]];  // 从全局位移中提取当前单元结果
         try {
-            entry.element->updateTrialState(localDisplacements_, timeIncrement, states_[i]);
+            entry.element->updateTrialState(localDisplacements_, timeIncrement, states_[i], strainOnly);
         } catch (const std::logic_error &error) {
             if (!entry.sourceId)
                 throw;
@@ -74,7 +74,7 @@ void ElementStatesManager::assemble(linalg::VectorX &internalForces, linalg::Mat
     }
 }
 
-ElasticResultFrame ElementStatesManager::snapshot(double time) const {
+ElasticResultFrame ElementStatesManager::snapshot(double time, const ResultFields &fields) const {
     ElasticResultFrame frame;
     frame.time = time;
     frame.nodes.resize(dofCount_ / 3);
@@ -84,17 +84,24 @@ ElasticResultFrame ElementStatesManager::snapshot(double time) const {
         auto &points = frame.integrationPoints.emplace_back();
         const auto &entry = elements_[i];
         points.reserve(states_[i].committed.size());
-        for (const auto &state : states_[i].committed)
-            points.push_back(state.fields);
-        const auto nodal = entry.element->extrapolateNodalStates(points);
+        for (const auto &state : states_[i].committed) {
+            auto &point = points.emplace_back();
+            if (fields.strain)
+                point.strain = state.fields.strain;
+            if (fields.stress)
+                point.stress = state.fields.stress;
+        }
+        const auto nodal = entry.element->extrapolateNodalStates(points, fields.strain, fields.stress);
         if (nodal.size() != entry.element->nodeCount())
             throw std::logic_error("Extrapolated states do not match element connectivity");
         for (std::size_t local = 0; local < nodal.size(); ++local) {
             const auto node = entry.globalDofs[3 * local] / 3;
             const auto &state = nodal[local];
             for (std::size_t component = 0; component < state.strain.size(); ++component) {
-                frame.nodes[node][component] += state.strain[component];
-                frame.nodes[node][state.strain.size() + component] += state.stress[component];
+                if (fields.strain)
+                    frame.nodes[node][component] += state.strain[component];
+                if (fields.stress)
+                    frame.nodes[node][state.strain.size() + component] += state.stress[component];
             }
             ++contributions[node];
         }
@@ -104,7 +111,8 @@ ElasticResultFrame ElementStatesManager::snapshot(double time) const {
             frame.nodes[node].fill(std::numeric_limits<double>::quiet_NaN());
             continue;
         }
-        for (auto &value : frame.nodes[node]) {
+        for (std::size_t component = fields.strain ? 0 : 6; component < (fields.stress ? 12u : 6u); ++component) {
+            auto &value = frame.nodes[node][component];
             value /= static_cast<double>(contributions[node]);
             if (!std::isfinite(value))
                 throw std::domain_error("Non-finite averaged nodal state");

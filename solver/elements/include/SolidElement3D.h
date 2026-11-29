@@ -52,8 +52,10 @@ public:
     virtual void computeTrialResponse(const ElementState &, linalg::VectorX &, linalg::MatrixX &) const {
         throw std::invalid_argument("Element does not support nonlinear response");
     }
-    virtual void updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state) const = 0;
-    virtual std::vector<StressStrainState> extrapolateNodalStates(const std::vector<IntegrationPointState> &points) const = 0;
+    virtual void updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state,
+                                  bool strainOnly = false) const = 0;
+    virtual std::vector<StressStrainState> extrapolateNodalStates(const std::vector<IntegrationPointState> &points,
+                                                                bool strain, bool stress) const = 0;
     virtual linalg::VectorX computeLumpedMass() const { throw std::invalid_argument("Element does not support lumped mass"); }
 
 protected:

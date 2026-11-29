@@ -92,7 +92,7 @@ linalg::VectorX solveByPenalty(const RawLinearSystem &system, const ConstraintIn
 }  // namespace
 
 const LinearStaticResult &LinearStaticSolver::solve(const RawLinearSystem &system, LinearStaticAlgorithm algorithm,
-                                                    LinearStaticConstraintMethod constraintMethod) {
+                                                    LinearStaticConstraintMethod constraintMethod, const ResultFields &fields) {
     // 01. 求解线性方程
     result_.reset();
     const auto indices = collectConstraintIndices(system);
@@ -110,20 +110,23 @@ const LinearStaticResult &LinearStaticSolver::solve(const RawLinearSystem &syste
     // 02. 计算反应力
     const auto &A = system.originalCoefficientMatrix;
     const auto &b = system.originalRhs;
-    LinearStaticResult result{std::move(displacements), linalg::VectorX(b.size(), 0.0)};
-    for (const auto row : indices.prescribedIndices) {
-        double reaction = -b[row];
-        for (std::size_t col = 0; col < b.size(); ++col)
-            reaction += A(row, col) * result.displacements[col];
-        result.reactions[row] = reaction;
+    LinearStaticResult result{std::move(displacements), {}};
+    if (fields.reaction) {
+        result.reactions.assign(b.size(), 0.0);
+        for (const auto row : indices.prescribedIndices) {
+            double reaction = -b[row];
+            for (std::size_t col = 0; col < b.size(); ++col)
+                reaction += A(row, col) * result.displacements[col];
+            result.reactions[row] = reaction;
+        }
     }
     // 03. 更新材料状态
     // 线弹性全量求解无材料历史；增量材料非线性由 AnalysisContext 持有持续状态。
-    ElementStatesManager states(system.elementDefinitions, b.size());
-    if (!states.empty()) {
-        states.updateTrial(result.displacements, 0.0);  // 更新试算单元状态
+    if (fields.material() && !system.elementDefinitions.empty()) {
+        ElementStatesManager states(system.elementDefinitions, b.size());
+        states.updateTrial(result.displacements, 0.0, !fields.stress);
         states.commit();  // 提交单元状态
-        result.elasticFrame = states.snapshot(0.0);  // 保存弹性框架, 对于弹性全量求解, 无需时间步
+        result.elasticFrame = states.snapshot(0.0, fields);
     }
     result_ = std::move(result);
     return *result_;

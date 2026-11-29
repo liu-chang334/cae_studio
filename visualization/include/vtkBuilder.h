@@ -2,6 +2,7 @@
 
 #include "ElasticResultFrame.h"
 #include "MeshData.h"
+#include "OutputRequest.h"
 
 #include <QString>
 #include <vtkSmartPointer.h>
@@ -24,6 +25,8 @@ public:
     inline static constexpr std::array nodalFieldNames{"Strain11", "Strain22", "Strain33", "Strain12", "Strain13", "Strain23",
                                                        "Stress11", "Stress22", "Stress33", "Stress12", "Stress13", "Stress23"};
     using NodalFieldValues = NodalStressStrainValues;
+    inline static constexpr std::array displacementFields{"DisplacementMagnitude", "DisplacementX", "DisplacementY", "DisplacementZ"};
+    inline static constexpr std::array reactionFields{"ReactionMagnitude", "ReactionX", "ReactionY", "ReactionZ"};
 
     /**
      * @brief 从网格数据中构建vtk网格, 用于显示网格
@@ -49,7 +52,9 @@ public:
      * @return true 成功更新网格点数据，false 失败
      */
     static bool setDisplacements(vtkUnstructuredGrid *grid, const std::vector<double> &displacements);
+    static bool setReactions(vtkUnstructuredGrid *grid, const std::vector<double> &reactions);
 
     // 将已有的应变应力节点结果填入 VTK 点数据。
-    static bool setNodalFields(vtkUnstructuredGrid *grid, const std::vector<NodalFieldValues> &values);
+    static bool setNodalFields(vtkUnstructuredGrid *grid, const std::vector<NodalFieldValues> &values,
+                               const ResultFields &fields = {false, false, true, true});
 };

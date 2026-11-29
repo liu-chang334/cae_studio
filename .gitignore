@@ -2,3 +2,4 @@ build/*
 vs/*
 # .vscode/*
 /abaqus/**/*.csv
+/abaqus/**/*.results

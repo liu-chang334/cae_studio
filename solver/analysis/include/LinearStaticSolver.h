@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ElasticResultFrame.h"
+#include "OutputRequest.h"
 #include "RawLinearSystem.h"
 
 #include <optional>
@@ -43,7 +44,8 @@ public:
      */
     const LinearStaticResult &solve(const RawLinearSystem &system,
                                     LinearStaticAlgorithm algorithm = LinearStaticAlgorithm::Cholesky,
-                                    LinearStaticConstraintMethod constraintMethod = LinearStaticConstraintMethod::Reduction);
+                                    LinearStaticConstraintMethod constraintMethod = LinearStaticConstraintMethod::Reduction,
+                                    const ResultFields &fields = {true, true, true, true});
 
     /**
      * @brief 返回求解结果的引用

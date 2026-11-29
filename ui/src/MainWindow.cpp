@@ -1,11 +1,10 @@
 #include "MainWindow.h"
 #include "AbaqusInpReader.h"
-#include "AnalysisProblemBuilder.h"
 #include "DisplacementResultIO.h"
-#include "ExplicitDynamicsSolver.h"
-#include "LinearStaticSolver.h"
+#include "ElasticResultIO.h"
 #include "MeshViewport.h"
 #include "MinimalUi.h"
+#include "StepResultIO.h"
 #include "vtkBuilder.h"
 
 #include <QAction>
@@ -50,11 +49,6 @@
 namespace {
 
 const char *analysisKeyword(AnalysisType type) { return type == AnalysisType::ExplicitDynamics ? "*Dynamic, Explicit" : "*Static"; }
-
-struct SolveOutput {
-    QString error;
-    QString elasticError;
-};
 
 }  // namespace
 
@@ -153,14 +147,16 @@ void MainWindow::setupResultPopup() {
     layout->addLayout(heading);
     connect(close, &QToolButton::clicked, resultDialog_, &QDialog::hide);
 
-    auto *subtitle = new QLabel(tr("全局坐标系 · 节点外推结果"), card);
-    subtitle->setStyleSheet(QStringLiteral("color: #91a3aa; font-size: 10px;"));
-    layout->addWidget(subtitle);
+    stepCombo_ = new QComboBox(card);
+    fieldCombo_ = new QComboBox(card);
     componentCombo_ = new QComboBox(card);
-    componentCombo_->addItems({tr("总位移 |U|"), tr("U1 · X 方向"), tr("U2 · Y 方向"), tr("U3 · Z 方向")});
+    fieldCombo_->setPlaceholderText(tr("无场输出"));
     componentCombo_->setPlaceholderText(tr("选择结果分量"));
-    componentCombo_->setCurrentIndex(-1);
+    for (auto *combo : {stepCombo_, fieldCombo_, componentCombo_})
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
     auto *form = new QFormLayout();
+    form->addRow(tr("分析步"), stepCombo_);
+    form->addRow(tr("结果量"), fieldCombo_);
     form->addRow(tr("分量"), componentCombo_);
     layout->addLayout(form);
     contourCheck_ = new SoftCheckBox(tr("显示云图"), card);
@@ -169,6 +165,11 @@ void MainWindow::setupResultPopup() {
     legendCheck_->setChecked(true);
     layout->addWidget(contourCheck_);
     layout->addWidget(legendCheck_);
+    connect(stepCombo_, &QComboBox::currentIndexChanged, this, [this] {
+        if (!showResultStep())
+            appendLog(tr("无法显示该分析步的结果"));
+    });
+    connect(fieldCombo_, &QComboBox::currentIndexChanged, this, &MainWindow::updateResultComponents);
     connect(componentCombo_, &QComboBox::currentIndexChanged, this, &MainWindow::updateResultDisplay);
     connect(contourCheck_, &QCheckBox::toggled, this, &MainWindow::updateResultDisplay);
     connect(legendCheck_, &QCheckBox::toggled, this, &MainWindow::updateResultDisplay);
@@ -333,25 +334,38 @@ void MainWindow::showElementInfo(MeshId elementId) {
     for (MeshId id : it->nodeIds)
         nodeIds.append(QString::number(static_cast<qlonglong>(id)));
     appendLog(tr("单元 %1 · 节点 [%2]").arg(static_cast<qlonglong>(elementId)).arg(nodeIds.join(", ")));
-    if (workspace_ != Workspace::Postprocess || nodalFrames_.empty())
+    const auto *step = selectedStep();
+    const auto *frame = selectedFrame();
+    if (workspace_ != Workspace::Postprocess || !step || !frame || !step->fields.material())
         return;
-    QString error;
-    const auto paths = ElasticResultPaths::forDisplacement(resultFilePath_);
-    const auto frame = static_cast<std::size_t>(frameSlider_->value());
-    const auto points = ElasticResultIO::loadIntegrationPoints(paths, *it, resultFrames_, frame, displacementFingerprint_, error);
-    if (points.empty()) {
-        appendLog(error);
-        return;
+    const auto element = static_cast<std::size_t>(it - elements.begin());
+    const auto &integrationPoints = frame->material.integrationPoints;
+    std::vector<IntegrationPointState> legacyPoints;
+    if (!legacyFrames_.empty()) {
+        QString error;
+        const auto paths = ElasticResultPaths::forDisplacement(legacyResultPath_);
+        legacyPoints = ElasticResultIO::loadIntegrationPoints(paths, *it, legacyFrames_, frameSlider_->value(),
+                                                               displacementFingerprint_, error);
+        if (legacyPoints.empty()) {
+            appendLog(error);
+            return;
+        }
     }
+    const auto &points = legacyFrames_.empty() ? integrationPoints.at(element) : legacyPoints;
     const auto components = [](const auto &values) {
         QStringList text;
         for (const double value : values)
             text.append(QString::number(value, 'g', 8));
         return text.join(", ");
     };
-    appendLog(tr("t = %1 · 积分点分量顺序 11, 22, 33, 12, 13, 23").arg(resultFrames_[frame].time, 0, 'g', 8));
+    appendLog(tr("t = %1 · 积分点分量顺序 11, 22, 33, 12, 13, 23").arg(frame->nodal.time, 0, 'g', 8));
     for (std::size_t gp = 0; gp < points.size(); ++gp) {
-        appendLog(tr("积分点 %1 · E [%2] · S [%3]").arg(gp + 1).arg(components(points[gp].strain), components(points[gp].stress)));
+        QString message = tr("积分点 %1").arg(gp + 1);
+        if (step->fields.strain)
+            message += tr(" · E [%1]").arg(components(points[gp].strain));
+        if (step->fields.stress)
+            message += tr(" · S [%1]").arg(components(points[gp].stress));
+        appendLog(message);
     }
 }
 
@@ -366,12 +380,14 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
                   .arg(xyz[0], 0, 'g', 10)
                   .arg(xyz[1], 0, 'g', 10)
                   .arg(xyz[2], 0, 'g', 10));
-    if (workspace_ != Workspace::Postprocess || nodalFrames_.empty())
+    const auto *step = selectedStep();
+    const auto *frame = selectedFrame();
+    if (workspace_ != Workspace::Postprocess || !step || !frame || !step->fields.material())
         return;
     const auto point = static_cast<std::size_t>(it - nodes.begin());
-    const auto &values = nodalFrames_[frameSlider_->value()][point];
-    if (std::isnan(values.front())) {
-        appendLog(tr("该节点没有相邻单元的应变和应力结果。"));
+    const auto &values = frame->material.nodes[point];
+    if (std::isnan(values[step->fields.strain ? 0 : 6])) {
+        appendLog(tr("该节点没有相邻单元的应变或应力结果。"));
         return;
     }
     const auto components = [&values](std::size_t offset) {
@@ -381,8 +397,10 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
         return result.join(", ");
     };
     appendLog(tr("节点分量（11, 22, 33, 12, 13, 23）"));
-    appendLog(tr("应变 E（工程剪应变）[%1]").arg(components(0)));
-    appendLog(tr("应力 S [%1]").arg(components(6)));
+    if (step->fields.strain)
+        appendLog(tr("应变 E（工程剪应变）[%1]").arg(components(0)));
+    if (step->fields.stress)
+        appendLog(tr("应力 S [%1]").arg(components(6)));
 }
 
 bool MainWindow::switchWorkspace(Workspace workspace) {
@@ -396,8 +414,8 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
         if (workspace_ == Workspace::Postprocess && modelGrid_)
             viewport_->setMesh(modelGrid_, false, false);
         resultGrid_ = nullptr;
-        resultFrames_.clear();
-        nodalFrames_.clear();
+        resultSteps_.clear();
+        legacyFrames_.clear();
         displacementFingerprint_.clear();
     }
     workspace_ = workspace;
@@ -409,7 +427,7 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
 void MainWindow::updateActionStates() {
     const bool hasModel = modelGrid_.GetPointer() != nullptr && !workingDirectory_.isEmpty();
     const bool hasFullModel = hasModel && !meshOnlyPreview_;
-    const bool hasResultFile = !resultFilePath_.isEmpty() && QFileInfo(resultFilePath_).isFile();
+    const bool hasResultFile = QFileInfo(resultFilePath_).isFile() || QFileInfo(legacyResultPath_).isFile();
     openAction_->setEnabled(!solving_);
     solveAction_->setEnabled(hasFullModel && !solving_);
     viewResultsAction_->setEnabled(hasFullModel && hasResultFile && !solving_);
@@ -444,9 +462,7 @@ void MainWindow::showResultOptions() {
 }
 
 void MainWindow::updateResultDisplay() {
-    const int component = componentCombo_->currentIndex();
-    const bool isStressOrStrain = component >= displacementComponentCount_;
-    const bool hasComponent = component >= 0 && (!isStressOrStrain || !nodalFrames_.empty());
+    const bool hasComponent = componentCombo_->currentIndex() >= 0;
     const bool showContour = workspace_ == Workspace::Postprocess && resultGrid_ && hasComponent && contourCheck_->isChecked();
     legendCheck_->setEnabled(hasComponent && contourCheck_->isChecked());
     viewResultsAction_->setChecked(showContour);
@@ -454,27 +470,13 @@ void MainWindow::updateResultDisplay() {
         viewport_->clearContour();
         return;
     }
-    static const char *pointArrays[] = {"DisplacementMagnitude", "DisplacementX", "DisplacementY", "DisplacementZ"};
-    static const char *pointTitles[] = {"Total\nDisplacement", "U1\nDisplacement", "U2\nDisplacement", "U3\nDisplacement"};
-    static const char *stressStrainTitles[] = {"E11\nStrain",
-                                               "E22\nStrain",
-                                               "E33\nStrain",
-                                               "E12\nEng. shear strain",
-                                               "E13\nEng. shear strain",
-                                               "E23\nEng. shear strain",
-                                               "S11\nStress",
-                                               "S22\nStress",
-                                               "S33\nStress",
-                                               "S12\nStress",
-                                               "S13\nStress",
-                                               "S23\nStress"};
-    const int field = isStressOrStrain ? component - displacementComponentCount_ : component;
-    const auto *array = isStressOrStrain ? vtkBuilder::nodalFieldNames[field] : pointArrays[field];
-    const auto *title = isStressOrStrain ? stressStrainTitles[field] : pointTitles[field];
-    if (!viewport_->setContour(array, title, legendCheck_->isChecked(), analysisKeyword(currentModel_.analysisType))) {
+    const auto array = componentCombo_->currentData().toByteArray();
+    const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
+    const auto title = (legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle).toUtf8();
+    if (!viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(currentModel_.analysisType))) {
         viewport_->clearContour();
         viewResultsAction_->setChecked(false);
-        appendLog(tr("无法显示结果数组：%1").arg(QString::fromLatin1(array)));
+        appendLog(tr("无法显示结果数组 %1").arg(QString::fromLatin1(array)));
     }
 }
 
@@ -544,27 +546,32 @@ void MainWindow::onOpenFile() {
         inputFilePath_ = inputPath;  // 保存inp文件绝对路径
         inputFingerprint_ = inputHash;  // 保存inp文件指纹
         meshOnlyPreview_ = meshOnly;  // 记录是否处于仅预览网格模式
-        resultFilePath_ =
-            meshOnlyPreview_ ? QString{} : directory.filePath(inputInfo.completeBaseName() + QStringLiteral(".displacement.csv"));
+        const auto resultBase = directory.filePath(inputInfo.completeBaseName());
+        resultFilePath_ = meshOnlyPreview_ ? QString{} : resultBase + QStringLiteral(".results");
+        legacyResultPath_ = meshOnlyPreview_ ? QString{} : resultBase + QStringLiteral(".displacement.csv");
         currentModel_ = std::move(readResult.model);  // 保存读取到的模型数据
         modelGrid_ = built.grid;  // 保存构建好的vtk网格数据
         resultGrid_ = nullptr;  // 清除原先保存的结果网格数据
         {
+            const QSignalBlocker stepBlocker(stepCombo_);
+            const QSignalBlocker fieldBlocker(fieldCombo_);
             const QSignalBlocker componentBlocker(componentCombo_);  // 屏蔽分量选择框信号
             const QSignalBlocker contourBlocker(contourCheck_);  // 屏蔽云图开关信号
             const QSignalBlocker legendBlocker(legendCheck_);  // 屏蔽图例开关信号
-            componentCombo_->setCurrentIndex(-1);  // -1表示没有选中项
+            stepCombo_->clear();
+            fieldCombo_->clear();
+            componentCombo_->clear();
             contourCheck_->setChecked(true);  // 云图开关默认开
             legendCheck_->setChecked(true);  // 图例开关默认开
         }  // 局部作用域, 打开新模型时临时屏蔽控件信号, 重置控件后自动恢复
-        const bool hasResultFile = QFileInfo(resultFilePath_).isFile();
+        const auto existingResult = QFileInfo(resultFilePath_).isFile() ? resultFilePath_ : legacyResultPath_;
         switchWorkspace(Workspace::Preprocess);
         viewport_->setMesh(modelGrid_, true, true);
         setWindowTitle(tr("CAEStudio — %1").arg(workingDirectory_));  // 更新窗口标题
         appendLog(tr("工作目录: %1").arg(workingDirectory_));  // 更新日志
         appendLog(tr("已加载模型: %1").arg(inputFilePath_));  // 更新日志
-        if (hasResultFile)
-            appendLog(tr("已有结果文件: %1\n进入后处理时将读取.").arg(resultFilePath_));
+        if (QFileInfo(existingResult).isFile())
+            appendLog(tr("已有结果文件 %1，进入后处理时读取。").arg(existingResult));
         return;
     }
 }
@@ -572,104 +579,181 @@ void MainWindow::onOpenFile() {
 bool MainWindow::loadSavedResults() {
     QString error;
     const QByteArray currentHash = DisplacementResultIO::fingerprint(inputFilePath_, error);
-    if (currentHash.isEmpty()) {
+    if (currentHash.isEmpty() || currentHash != inputFingerprint_) {
+        if (error.isEmpty())
+            error = tr("INP 文件已被修改，请重新加载模型后再求解。");
         QMessageBox::warning(this, tr("结果读取失败"), error);
-        return false;
-    }
-    if (currentHash != inputFingerprint_) {
-        QMessageBox::warning(this, tr("模型已变化"), tr("INP 文件已被修改。\n请重新选择工作目录以加载新模型，然后重新求解。"));
         return false;
     }
     if (resultGrid_)
         return true;
 
-    const auto displacementHash = DisplacementResultIO::fingerprint(resultFilePath_, error);
-    if (displacementHash.isEmpty()) {
+    if (QFileInfo(resultFilePath_).isFile()) {
+        resultSteps_ = StepResultIO::load(resultFilePath_, currentModel_.mesh, inputFingerprint_, error);
+    } else {
+        displacementFingerprint_ = DisplacementResultIO::fingerprint(legacyResultPath_, error);
+        if (!displacementFingerprint_.isEmpty()) {
+            auto loaded = DisplacementResultIO::load(legacyResultPath_, modelGrid_, inputFingerprint_);
+            if (!loaded.success()) {
+                error = loaded.error;
+            } else if (DisplacementResultIO::fingerprint(legacyResultPath_, error) != displacementFingerprint_) {
+                error = tr("读取期间旧结果发生变化，请重新打开结果。");
+            } else {
+                const auto paths = ElasticResultPaths::forDisplacement(legacyResultPath_);
+                legacyFrames_ = std::move(loaded.frames);
+                auto nodal = ElasticResultIO::loadNodal(paths, currentModel_.mesh, legacyFrames_, displacementFingerprint_, error);
+                const bool hasMaterial = !nodal.empty();
+                const auto name = currentModel_.steps.size() == 1 ? currentModel_.steps.front().name : "Step-1";
+                StepResult step{name, {true, false, hasMaterial, hasMaterial}, {}};
+                for (std::size_t i = 0; i < legacyFrames_.size(); ++i) {
+                    auto &frame = step.frames.emplace_back();
+                    frame.nodal.time = legacyFrames_[i].time;
+                    frame.nodal.displacements = std::move(legacyFrames_[i].displacements);
+                    if (hasMaterial)
+                        frame.material = {frame.nodal.time, std::move(nodal[i]), {}};
+                }
+                resultSteps_.push_back(std::move(step));
+            }
+        }
+    }
+    if (resultSteps_.empty()) {
         QMessageBox::warning(this, tr("结果读取失败"), error);
         return false;
     }
-    auto loaded = DisplacementResultIO::load(resultFilePath_, modelGrid_, inputFingerprint_);
-    if (!loaded.success()) {
-        QMessageBox::warning(this, tr("结果读取失败"), loaded.error);
-        return false;
-    }
-    if (DisplacementResultIO::fingerprint(resultFilePath_, error) != displacementHash) {
-        QMessageBox::warning(this, tr("结果读取失败"), tr("读取期间位移结果发生变化，请重新打开结果。"));
-        return false;
-    }
-    displacementFingerprint_ = displacementHash;
-    resultFrames_ = std::move(loaded.frames);
+
     resultGrid_ = vtkSmartPointer<vtkUnstructuredGrid>::New();
     resultGrid_->ShallowCopy(modelGrid_);
-    const auto paths = ElasticResultPaths::forDisplacement(resultFilePath_);
-    nodalFrames_ = ElasticResultIO::loadNodal(paths, currentModel_.mesh, resultFrames_, displacementFingerprint_, error);
-    updateResultComponents();
-    const int frameCount = static_cast<int>(resultFrames_.size());
-    const bool hasHistory = frameCount > 1;
     {
-        const QSignalBlocker sliderBlock(frameSlider_);
-        const QSignalBlocker numberBlock(frameNumber_);
-        frameSlider_->setRange(0, frameCount - 1);
-        frameSlider_->setValue(frameCount - 1);
-        frameNumber_->setRange(1, frameCount);
-        frameCountLabel_->setText(tr("/ %1 帧").arg(frameCount));
+        const QSignalBlocker block(stepCombo_);
+        stepCombo_->clear();
+        int lastWithResults = 0;
+        for (const auto &step : resultSteps_) {
+            stepCombo_->addItem(QString::fromStdString(step.name));
+            if (!step.frames.empty())
+                lastWithResults = stepCombo_->count() - 1;
+        }
+        stepCombo_->setCurrentIndex(lastWithResults);
     }
-    if (!showResultFrame(frameCount - 1)) {
+    if (!showResultStep()) {
         resultGrid_ = nullptr;
-        resultFrames_.clear();
-        nodalFrames_.clear();
+        resultSteps_.clear();
+        legacyFrames_.clear();
         displacementFingerprint_.clear();
         QMessageBox::warning(this, tr("结果读取失败"), tr("结果帧与网格尺寸不一致。"));
         return false;
     }
-    frameControls_->setVisible(hasHistory);
     viewport_->setMesh(resultGrid_, false, false);
-    appendLog(hasHistory ? tr("已读取 %1 帧位移结果：%2").arg(frameCount).arg(resultFilePath_)
-                         : tr("已从磁盘读取位移结果：%1").arg(resultFilePath_));
-    if (nodalFrames_.empty()) {
-        appendLog(tr("应变应力结果不可用：%1\n按 F5 重新求解可生成积分点与节点结果。").arg(error));
-    } else {
-        appendLog(tr("已读取节点应变应力 CSV。后处理中可点选单元查看当前帧的积分点结果。"));
-    }
-    if (!hasHistory && currentModel_.analysisType == AnalysisType::ExplicitDynamics)
-        appendLog(tr("当前结果只有一帧。按 F5 重新求解可生成动画帧。"));
+    appendLog(tr("已读取 %1 个分析步的结果").arg(resultSteps_.size()));
     return true;
+}
+
+const StepResult *MainWindow::selectedStep() const {
+    const int index = stepCombo_->currentIndex();
+    return index >= 0 && static_cast<std::size_t>(index) < resultSteps_.size() ? &resultSteps_[index] : nullptr;
+}
+
+const FieldResultFrame *MainWindow::selectedFrame() const {
+    const auto *step = selectedStep();
+    const auto index = static_cast<std::size_t>(frameSlider_->value());
+    return step && index < step->frames.size() ? &step->frames[index] : nullptr;
+}
+
+bool MainWindow::showResultStep() {
+    const auto *step = selectedStep();
+    if (!step)
+        return false;
+    playFramesButton_->setChecked(false);
+    const auto frameCount = static_cast<int>(step->frames.size());
+    {
+        const QSignalBlocker sliderBlock(frameSlider_);
+        const QSignalBlocker numberBlock(frameNumber_);
+        frameSlider_->setRange(0, std::max(0, frameCount - 1));
+        frameSlider_->setValue(frameSlider_->maximum());
+        frameNumber_->setRange(1, std::max(1, frameCount));
+    }
+    frameCountLabel_->setText(tr("/ %1 帧").arg(frameCount));
+    frameControls_->setVisible(frameCount > 1);
+
+    // 先清除旧步的分量选择，确保切换时不会用旧字段绘制新帧。
+    const auto previousGroup = fieldCombo_->currentData().toString();
+    const auto previousComponent = componentCombo_->currentData().toByteArray();
+    {
+        const QSignalBlocker block(componentCombo_);
+        componentCombo_->setCurrentIndex(-1);
+    }
+    const bool success = showResultFrame(frameCount - 1);
+    updateResultGroups();
+    const int group = fieldCombo_->findData(previousGroup);
+    if (group >= 0)
+        fieldCombo_->setCurrentIndex(group);
+    const int component = componentCombo_->findData(previousComponent);
+    if (component >= 0)
+        componentCombo_->setCurrentIndex(component);
+    return success;
+}
+
+void MainWindow::updateResultGroups() {
+    const auto *step = selectedStep();
+    const QSignalBlocker block(fieldCombo_);
+    fieldCombo_->clear();
+    if (step && step->fields.displacement)
+        fieldCombo_->addItem(tr("U · 位移"), QStringLiteral("U"));
+    if (step && step->fields.stress)
+        fieldCombo_->addItem(tr("S · 应力"), QStringLiteral("S"));
+    if (step && step->fields.strain)
+        fieldCombo_->addItem(tr("E · 应变"), QStringLiteral("E"));
+    if (step && step->fields.reaction)
+        fieldCombo_->addItem(tr("RF · 支反力"), QStringLiteral("RF"));
+    fieldCombo_->setEnabled(fieldCombo_->count() > 0);
+    fieldCombo_->setCurrentIndex(fieldCombo_->count() > 0 ? 0 : -1);
+    updateResultComponents();
 }
 
 void MainWindow::updateResultComponents() {
     const QSignalBlocker block(componentCombo_);
-    if (nodalFrames_.empty()) {
-        while (componentCombo_->count() > displacementComponentCount_)
-            componentCombo_->removeItem(displacementComponentCount_);
-    } else if (componentCombo_->count() == displacementComponentCount_) {
-        componentCombo_->addItems({tr("应变 E11"), tr("应变 E22"), tr("应变 E33"), tr("工程剪应变 E12"), tr("工程剪应变 E13"),
-                                   tr("工程剪应变 E23"), tr("应力 S11"), tr("应力 S22"), tr("应力 S33"), tr("应力 S12"),
-                                   tr("应力 S13"), tr("应力 S23")});
+    componentCombo_->clear();
+    const auto group = fieldCombo_->currentData().toString();
+    if (group == QStringLiteral("U") || group == QStringLiteral("RF")) {
+        const auto &names = group == QStringLiteral("U") ? vtkBuilder::displacementFields : vtkBuilder::reactionFields;
+        componentCombo_->addItem(tr("幅值 |%1|").arg(group), QByteArray(names[0]));
+        componentCombo_->setItemData(0, QStringLiteral("|%1|").arg(group), Qt::UserRole + 1);
+        for (int axis = 1; axis <= 3; ++axis)
+            componentCombo_->addItem(group + QString::number(axis), QByteArray(names[axis]));
+    } else if (group == QStringLiteral("S") || group == QStringLiteral("E")) {
+        const auto offset = group == QStringLiteral("E") ? 0 : 6;
+        const auto components = {11, 22, 33, 12, 13, 23};
+        int index = offset;
+        for (const auto component : components)
+            componentCombo_->addItem(group + QString::number(component), QByteArray(vtkBuilder::nodalFieldNames[index++]));
     }
-    if (resultFrames_.size() > 1 && componentCombo_->currentIndex() < 0)
-        componentCombo_->setCurrentIndex(0);
+    componentCombo_->setEnabled(componentCombo_->count() > 0);
+    componentCombo_->setCurrentIndex(componentCombo_->count() > 0 ? 0 : -1);
+    updateResultDisplay();
 }
 
 bool MainWindow::showResultFrame(int index) {
-    if (index < 0 || static_cast<std::size_t>(index) >= resultFrames_.size())
+    const auto *step = selectedStep();
+    if (!step || !resultGrid_)
         return false;
-    const auto &frame = resultFrames_[index];
-    if (!vtkBuilder::setDisplacements(resultGrid_, frame.displacements))
+    if (!(index == -1 && step->frames.empty()) && (index < 0 || static_cast<std::size_t>(index) >= step->frames.size()))
         return false;
-    if (!nodalFrames_.empty() && !vtkBuilder::setNodalFields(resultGrid_, nodalFrames_[index]))
+    const FieldResultFrame empty;
+    const auto &frame = index < 0 ? empty : step->frames[static_cast<std::size_t>(index)];
+    if (!vtkBuilder::setDisplacements(resultGrid_, frame.nodal.displacements) ||
+        !vtkBuilder::setReactions(resultGrid_, frame.nodal.reactions) ||
+        !vtkBuilder::setNodalFields(resultGrid_, frame.material.nodes, step->fields))
         return false;
     const QSignalBlocker block(frameNumber_);
     frameNumber_->setValue(index + 1);
-    frameTimeLabel_->setText(tr("t = %1").arg(frame.time, 0, 'g', 8));
-    if (workspace_ == Workspace::Postprocess && contourCheck_->isChecked() && componentCombo_->currentIndex() >= 0)
-        updateResultDisplay();
+    frameTimeLabel_->setText(index < 0 ? QString{} : tr("步时间 t = %1").arg(frame.nodal.time, 0, 'g', 8));
+    updateResultDisplay();
     return true;
 }
 
 void MainWindow::onSolve() {
     if (meshOnlyPreview_ || solving_ || !modelGrid_ || resultFilePath_.isEmpty())
         return;  // 如果是网格预览模式/正在求解/vtk网格为空/没有设置结果文件路径, 则不求解直接返回
-    QString selectedMethod = tr("显式中心差分法");
+    QString selectedMethod = currentModel_.analysisType == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("分析步");
     auto constraintMethod = LinearStaticConstraintMethod::Reduction;
     const bool nonlinearStatic = currentModel_.analysisType == AnalysisType::Static &&
         std::any_of(currentModel_.materials.begin(), currentModel_.materials.end(),
@@ -716,73 +800,28 @@ void MainWindow::onSolve() {
     updateActionStates();
     appendLog(tr("正在求解(%1)...").arg(selectedMethod));
 
-    const auto paths = ElasticResultPaths::forDisplacement(resultFilePath_);
-    auto *watcher = new QFutureWatcher<SolveOutput>(this);  // 创建异步任务监视器, 监视后台任务状态
-    connect(watcher, &QFutureWatcher<SolveOutput>::finished, this, [this, watcher, paths]() {  // 注册求解完成后的行为
-        const auto output = watcher->result();
+    auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
+        const auto error = watcher->result();
         watcher->deleteLater();
         solving_ = false;
         updateActionStates();
-        if (!output.error.isEmpty()) {
-            appendLog(output.error);
-            return;
-        }
-        appendLog(tr("位移场已保存: %1").arg(resultFilePath_));
-        if (output.elasticError.isEmpty())
-            appendLog(tr("节点结果已保存: %1\n积分点结果已保存: %2").arg(paths.nodes, paths.integrationPoints));
+        if (error.isEmpty())
+            appendLog(tr("分析步结果已保存到 %1").arg(resultFilePath_));
         else
-            appendLog(tr("应变应力csv保存失败: %1").arg(output.elasticError));
+            appendLog(error);
     });
 
-    watcher->setFuture(QtConcurrent::run([model = currentModel_, outputPath = resultFilePath_, inputHash = inputFingerprint_, paths,
-                                          constraintMethod]() -> SolveOutput {
-        bool displacementSaved = false;
+    watcher->setFuture(QtConcurrent::run([model = currentModel_, outputPath = resultFilePath_, inputHash = inputFingerprint_,
+                                          constraintMethod]() -> QString {
         try {
-            const AnalysisProblemBuilder builder(model);
-            QString saveError;
-            std::vector<DisplacementFrame> frames;  // 位移场帧数组
-            std::vector<ElasticResultFrame> elasticFrames;  // 应变应力场帧数组
-            const bool explicitDynamics = model.analysisType == AnalysisType::ExplicitDynamics;
-            if (explicitDynamics) {  // 显示动力分析
-                const auto problem = builder.buildExplicitDynamicsProblem();
-                constexpr std::size_t outputIntervals = 120;
-                auto solution = ExplicitDynamicsSolver{}.solve(problem, model.explicitDynamicsStep.value(), outputIntervals);
-                frames = std::move(solution.frames);  // 位移场帧移动到数组
-                elasticFrames = std::move(solution.elasticFrames);  // 应变应力场帧移动到数组
-                displacementSaved = DisplacementResultIO::saveHistory(outputPath, model.mesh, frames, inputHash, saveError);
-            } else if (std::any_of(model.materials.begin(), model.materials.end(),
-                                   [](const MaterialData &material) { return material.plasticity.has_value(); })) {
-                const auto problem = builder.buildNonlinearStaticProblem();
-                AnalysisContext context(problem);
-                auto solution = NonlinearStaticSolver{}.solve(context, problem.loads, problem.prescribedDisplacements);
-                frames = std::move(solution.frames);
-                elasticFrames = std::move(solution.materialFrames);
-                displacementSaved = DisplacementResultIO::saveHistory(outputPath, model.mesh, frames, inputHash, saveError);
-            } else {  // 线性静力分析
-                const auto system = builder.buildLinearStaticSystem();
-                LinearStaticSolver solver;
-                const auto &solution = solver.solve(system, LinearStaticAlgorithm::Cholesky, constraintMethod);
-                frames.push_back({0.0, solution.displacements});  // 位移场帧添加到数组
-                if (solution.elasticFrame)
-                    elasticFrames.push_back(*solution.elasticFrame);
-                displacementSaved =
-                    DisplacementResultIO::save(outputPath, model.mesh, frames.front().displacements, inputHash, saveError);
-            }
-            if (!displacementSaved)
-                return {saveError, {}};
-            if (elasticFrames.size() != frames.size() ||
-                !std::equal(elasticFrames.begin(), elasticFrames.end(), frames.begin(),
-                            [](const ElasticResultFrame &elastic, const DisplacementFrame &displacement) {
-                                return elastic.time == displacement.time;
-                            }))
-                return {{}, tr("积分点输出帧与位移帧不匹配.")};
-            const auto displacementHash = DisplacementResultIO::fingerprint(outputPath, saveError);
-            if (displacementHash.isEmpty() || !ElasticResultIO::save(paths, model.mesh, elasticFrames, displacementHash, saveError))
-                return {{}, saveError};
+            const auto steps = solveSteps(model, constraintMethod);
+            QString error;
+            if (!StepResultIO::save(outputPath, model.mesh, steps, inputHash, error))
+                return error;
             return {};
         } catch (const std::exception &error) {
-            const auto message = QString::fromUtf8(error.what());
-            return displacementSaved ? SolveOutput{{}, message} : SolveOutput{message, {}};
+            return QString::fromUtf8(error.what());
         }
     }));
 }

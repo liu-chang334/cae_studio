@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ExplicitDynamicsProblem.h"
+#include "BoundaryData.h"
+#include "LoadData.h"
 #include "Matrix.h"
 #include "NonlinearStaticSolver.h"
 #include "RawLinearSystem.h"
@@ -11,6 +13,7 @@
 #include <unordered_map>
 
 struct FEModel;
+struct AnalysisStep;
 enum class AnalysisType;
 
 /**
@@ -20,6 +23,10 @@ enum class AnalysisType;
 class AnalysisProblemBuilder {
 public:
     explicit AnalysisProblemBuilder(const FEModel &model);
+    void setStepConditions(const FEModel &model, const AnalysisStep &step);
+
+    const linalg::VectorX &nodalForces() const { return forceVector_; }
+    const std::vector<std::optional<double>> &prescribedDisplacements() const { return prescribedDisplacements_; }
 
     /// @brief 全量格式线弹性静力
     RawLinearSystem buildLinearStaticSystem() const;
@@ -96,7 +103,8 @@ private:
      * @param[in] model 有限元模型
      * @details 初始化外力边界条件和位移边界条件
      */
-    void initializeNodalConditions(const FEModel &model);
+    void initializeNodalConditions(const FEModel &model, const std::vector<NodalLoad> &loads,
+                                   const std::vector<NodalBoundary> &boundaries);
 
     std::vector<std::size_t> elementDofs(const SolidElement3D &element) const;
     std::vector<AnalysisElement> analysisElements() const;

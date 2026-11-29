@@ -137,14 +137,18 @@ vtkBuildResult vtkBuilder::buildResults(const MeshData &mesh, const AnalysisProb
     return result;
 }
 
-bool vtkBuilder::setNodalFields(vtkUnstructuredGrid *grid, const std::vector<NodalFieldValues> &values) {
-    if (!grid || values.size() != static_cast<std::size_t>(grid->GetNumberOfPoints()))
+bool vtkBuilder::setNodalFields(vtkUnstructuredGrid *grid, const std::vector<NodalFieldValues> &values, const ResultFields &fields) {
+    if (!grid || (fields.material() && values.size() != static_cast<std::size_t>(grid->GetNumberOfPoints())))
         return false;
 
     auto *pointData = grid->GetPointData();
     const auto count = grid->GetNumberOfPoints();
     for (std::size_t component = 0; component < nodalFieldNames.size(); ++component) {
         const auto *name = nodalFieldNames[component];
+        if (component < 6 ? !fields.strain : !fields.stress) {
+            pointData->RemoveArray(name);
+            continue;
+        }
         auto *array = vtkDoubleArray::SafeDownCast(pointData->GetArray(name));
         if (!array) {
             auto created = vtkSmartPointer<vtkDoubleArray>::New();
@@ -162,13 +166,23 @@ bool vtkBuilder::setNodalFields(vtkUnstructuredGrid *grid, const std::vector<Nod
     return true;
 }
 
-bool vtkBuilder::setDisplacements(vtkUnstructuredGrid *grid, const std::vector<double> &displacements) {
-    if (!grid || displacements.size() != 3 * static_cast<std::size_t>(grid->GetNumberOfPoints()))
+namespace {
+bool setNodalVector(vtkUnstructuredGrid *grid, const std::vector<double> &values,
+                    const std::array<const char *, 4> &names, const char *vectorName = nullptr) {
+    if (!grid || (!values.empty() && values.size() != 3 * static_cast<std::size_t>(grid->GetNumberOfPoints())))
         return false;
 
-    auto *pointData = grid->GetPointData();  // 获取网格的点数据容器
-    const auto count = grid->GetNumberOfPoints();  // 获取网格点数量
-    const auto getArray = [&](const char *name, int components) {  // 根据名称获取或创建数组
+    auto *pointData = grid->GetPointData();
+    if (values.empty()) {
+        if (vectorName)
+            pointData->RemoveArray(vectorName);
+        for (const auto *name : names)
+            pointData->RemoveArray(name);
+        grid->Modified();
+        return true;
+    }
+    const auto count = grid->GetNumberOfPoints();
+    const auto getArray = [&](const char *name, int components) {
         auto *array = vtkDoubleArray::SafeDownCast(pointData->GetArray(name));
         if (!array) {
             auto created = vtkSmartPointer<vtkDoubleArray>::New();
@@ -180,22 +194,35 @@ bool vtkBuilder::setDisplacements(vtkUnstructuredGrid *grid, const std::vector<d
         array->SetNumberOfTuples(count);
         return array;
     };
-    auto *vectors = getArray("Displacements", 3);
-    auto *magnitude = getArray("DisplacementMagnitude", 1);
-    auto *x = getArray("DisplacementX", 1);
-    auto *y = getArray("DisplacementY", 1);
-    auto *z = getArray("DisplacementZ", 1);
-    pointData->SetActiveVectors("Displacements");
-    for (vtkIdType point = 0; point < count; ++point) {  // 依次更新所有点
-        const double *u = displacements.data() + 3 * point;
-        vectors->SetTypedTuple(point, u);  // 设置当前点的3分量位移
-        magnitude->SetValue(point, std::hypot(u[0], u[1], u[2]));  // 设置当前点的位移模
-        x->SetValue(point, u[0]);  // 设置当前点的x方向位移
-        y->SetValue(point, u[1]);  // 设置当前点的y方向位移
-        z->SetValue(point, u[2]);  // 设置当前点的z方向位移
+    auto *vectors = vectorName ? getArray(vectorName, 3) : nullptr;
+    auto *magnitude = getArray(names[0], 1);
+    auto *x = getArray(names[1], 1);
+    auto *y = getArray(names[2], 1);
+    auto *z = getArray(names[3], 1);
+    if (vectors)
+        pointData->SetActiveVectors(vectorName);
+    for (vtkIdType point = 0; point < count; ++point) {
+        const double *u = values.data() + 3 * point;
+        if (vectors)
+            vectors->SetTypedTuple(point, u);
+        magnitude->SetValue(point, std::hypot(u[0], u[1], u[2]));
+        x->SetValue(point, u[0]);
+        y->SetValue(point, u[1]);
+        z->SetValue(point, u[2]);
     }
-    for (auto *array : {vectors, magnitude, x, y, z})
-        array->Modified();  // 更新数组的修改时间
-    grid->Modified();  // 更新整个网格对象的修改时间
+    for (auto *array : {magnitude, x, y, z})
+        array->Modified();
+    if (vectors)
+        vectors->Modified();
+    grid->Modified();
     return true;
+}
+}  // namespace
+
+bool vtkBuilder::setDisplacements(vtkUnstructuredGrid *grid, const std::vector<double> &displacements) {
+    return setNodalVector(grid, displacements, displacementFields, "Displacements");
+}
+
+bool vtkBuilder::setReactions(vtkUnstructuredGrid *grid, const std::vector<double> &reactions) {
+    return setNodalVector(grid, reactions, reactionFields);
 }

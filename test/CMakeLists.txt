@@ -55,13 +55,18 @@ set_target_properties(ExplicitDynamicsSmoke PROPERTIES AUTOMOC OFF)
 
 add_executable(DisplacementResultSmoke
     DisplacementResultSmoke.cpp
+    ../io/src/AbaqusInpReader.cpp
     ../io/src/DisplacementResultIO.cpp
     ../io/src/ElasticResultIO.cpp
+    ../io/src/StepResultIO.cpp
     ../visualization/src/vtkBuilder.cpp
     ../visualization/src/vtkScene.cpp
     ../solver/analysis/src/LinearStaticSolver.cpp
     ../solver/analysis/src/AnalysisProblemBuilder.cpp
     ../solver/analysis/src/ElementStatesManager.cpp
+    ../solver/analysis/src/ExplicitDynamicsSolver.cpp
+    ../solver/analysis/src/NonlinearStaticSolver.cpp
+    ../solver/analysis/src/StepAnalysis.cpp
     ../solver/elements/src/C3D8Element.cpp
     ../solver/materials/src/LinearElastic.cpp
 )

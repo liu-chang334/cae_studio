@@ -134,14 +134,21 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
             throw std::invalid_argument(label + " has an unsupported formulation");
         }
     }
-    initializeNodalConditions(model);
+    initializeNodalConditions(model, model.loads, model.boundaries);
 }
 
-void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model) {
+void AnalysisProblemBuilder::setStepConditions(const FEModel &model, const AnalysisStep &step) {
+    analysisType_ = step.type;
+    initializeNodalConditions(model, step.loads, step.boundaries);
+}
+
+void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, const std::vector<NodalLoad> &loads,
+                                                        const std::vector<NodalBoundary> &boundaries) {
     forceVector_.assign(globalDofCount(), 0.0);
     prescribedDisplacements_.assign(globalDofCount(), std::nullopt);
+    timeDependentLoads_.clear();
     std::unordered_map<std::string, std::size_t> amplitudeLoadIndices;
-    for (const auto &load : model.loads) {
+    for (const auto &load : loads) {
         if (!std::isfinite(load.magnitude))
             throw std::invalid_argument("Nodal load must be finite");
         auto *forces = &forceVector_;
@@ -165,7 +172,7 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model) {
             force += load.magnitude;
         });
     }
-    for (const auto &boundary : model.boundaries) {
+    for (const auto &boundary : boundaries) {
         if (!std::isfinite(boundary.displacement))
             throw std::invalid_argument("Prescribed displacement must be finite");
         forEachTargetNode(model, boundary.target, [&](MeshId nodeId) {

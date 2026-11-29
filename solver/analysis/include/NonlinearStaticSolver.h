@@ -19,6 +19,7 @@ public:
 
     linalg::VectorX displacements;
     linalg::VectorX appliedLoads;
+    linalg::VectorX internalForces;
     std::vector<std::optional<double>> prescribedDisplacements;
     double time = 0.0;
 };
@@ -30,6 +31,8 @@ struct NonlinearStaticOptions {
     std::size_t maxIterations = 25;
     double relativeTolerance = 1e-8;
     double absoluteTolerance = 1e-8;
+    std::size_t outputFrequency = 1;
+    ResultFields fields{true, true, true, true};
 };
 
 struct NonlinearStaticResult {

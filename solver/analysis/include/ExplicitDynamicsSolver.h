@@ -3,6 +3,7 @@
 #include "DisplacementFrame.h"
 #include "ElasticResultFrame.h"
 #include "ExplicitDynamicsProblem.h"
+#include "OutputRequest.h"
 
 struct ExplicitDynamicsStep;
 
@@ -23,5 +24,6 @@ class ExplicitDynamicsSolver {
 public:
     // 需要帧输出时，保存初始状态和各输出时刻之后的第一个完整积分步。
     ExplicitDynamicsResult solve(const ExplicitDynamicsProblem &problem, const ExplicitDynamicsStep &step,
-                                 std::size_t outputIntervals = 0) const;
+                                 std::size_t outputIntervals = 0, const ResultFields &fields = {true, true, true, true},
+                                 std::optional<std::size_t> outputFrequency = std::nullopt) const;
 };

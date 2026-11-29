@@ -39,7 +39,8 @@ public:
     /// @param elementDisplacements 单元节点位移(全量), 维度为24x1
     /// @param timeIncrement 时间增量
     /// @param state 当前单元状态
-    void updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state) const override;
+    void updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state,
+                          bool strainOnly = false) const override;
 
     void computeTrialResponse(const ElementState &state, linalg::VectorX &internalForces, linalg::MatrixX &tangent) const override;
 
@@ -47,8 +48,10 @@ public:
      * @brief 用 C3D8 的三线性形函数将 2×2×2 高斯点状态外推到 8 个节点
      * @details 输入采用相同角点符号顺序的高斯点编号，输出采用单元连接顺序。
      */
-    static std::array<StressStrainState, 8> extrapolateToNodes(const std::array<IntegrationPointState, 8> &states);
-    std::vector<StressStrainState> extrapolateNodalStates(const std::vector<IntegrationPointState> &points) const override;
+    static std::array<StressStrainState, 8> extrapolateToNodes(const std::array<IntegrationPointState, 8> &states,
+                                                             bool strain = true, bool stress = true);
+    std::vector<StressStrainState> extrapolateNodalStates(const std::vector<IntegrationPointState> &points,
+                                                        bool strain = true, bool stress = true) const override;
 
 private:
     /**

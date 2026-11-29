@@ -22,4 +22,5 @@ add_test(NAME AnalysisModelSmoke COMMAND AnalysisModelSmoke
     "${CMAKE_CURRENT_SOURCE_DIR}/../abaqus/job1-static/job1.inp")
 add_test(NAME ExplicitDynamicsSmoke COMMAND ExplicitDynamicsSmoke
     "${CMAKE_CURRENT_SOURCE_DIR}/../abaqus/job1-explicit/job1.inp")
-add_test(NAME DisplacementResultSmoke COMMAND DisplacementResultSmoke)
+add_test(NAME DisplacementResultSmoke COMMAND DisplacementResultSmoke
+    "${CMAKE_CURRENT_SOURCE_DIR}/../abaqus/beam/beam.inp")

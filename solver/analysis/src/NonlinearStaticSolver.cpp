@@ -6,7 +6,8 @@
 
 AnalysisContext::AnalysisContext(const NonlinearStaticProblem &problem)
     : elementStates(problem.elements, problem.loads.size()), displacements(problem.loads.size(), 0.0),
-      appliedLoads(problem.loads.size(), 0.0), prescribedDisplacements(problem.prescribedDisplacements) {
+      appliedLoads(problem.loads.size(), 0.0), internalForces(problem.loads.size(), 0.0),
+      prescribedDisplacements(problem.prescribedDisplacements) {
     if (problem.elements.empty() || problem.loads.empty() || prescribedDisplacements.size() != problem.loads.size())
         throw std::invalid_argument("Invalid nonlinear static problem");
     // 初始约束为零, 目标非零位移随首个历程施加
@@ -20,7 +21,8 @@ NonlinearStaticResult NonlinearStaticSolver::solve(AnalysisContext &context, con
                                                    const NonlinearStaticOptions &options) const {
     const auto n = context.elementStates.dofCount();
     if (targetLoads.size() != n || targetDisplacements.size() != n || context.displacements.size() != n ||
-        context.appliedLoads.size() != n || context.prescribedDisplacements.size() != n || !std::isfinite(options.duration) ||
+        context.appliedLoads.size() != n || context.internalForces.size() != n || context.prescribedDisplacements.size() != n ||
+        !std::isfinite(options.duration) ||
         options.duration <= 0.0 || !std::isfinite(options.initialIncrement) || options.initialIncrement <= 0.0 ||
         options.initialIncrement > 1.0 || !std::isfinite(options.minimumIncrement) || options.minimumIncrement <= 0.0 ||
         options.minimumIncrement > options.initialIncrement || options.maxIterations == 0 ||
@@ -29,21 +31,43 @@ NonlinearStaticResult NonlinearStaticSolver::solve(AnalysisContext &context, con
         context.time + options.duration <= context.time)
         throw std::invalid_argument("Invalid nonlinear solver dimensions or options");
     std::vector<std::size_t> free;
+    auto startLoads = context.appliedLoads;
+    auto startBoundary = context.prescribedDisplacements;
     for (std::size_t i = 0; i < n; ++i) {
         if (!std::isfinite(targetLoads[i]) || !std::isfinite(context.appliedLoads[i]) || !std::isfinite(context.displacements[i]) ||
             (targetDisplacements[i] && !std::isfinite(*targetDisplacements[i])) ||
-            (context.prescribedDisplacements[i] && !std::isfinite(*context.prescribedDisplacements[i])) ||
-            targetDisplacements[i].has_value() != context.prescribedDisplacements[i].has_value())
-            throw std::invalid_argument("Invalid loading or changed constraint topology");
-        if (!targetDisplacements[i])
+            (context.prescribedDisplacements[i] && !std::isfinite(*context.prescribedDisplacements[i])))
+            throw std::invalid_argument("Invalid loading or prescribed displacement");
+        if (!targetDisplacements[i]) {
             free.push_back(i);
+            // 解除约束时，先用旧反力维持平衡，再随本步增量卸除。
+            if (startBoundary[i])
+                startLoads[i] = context.internalForces[i];
+            startBoundary[i].reset();
+        } else if (!startBoundary[i]) {
+            startBoundary[i] = context.displacements[i];
+        }
     }
-    const auto startLoads = context.appliedLoads;
-    const auto startBoundary = context.prescribedDisplacements;
     const double startTime = context.time;
     NonlinearStaticResult result;
-    result.frames.push_back({context.time, context.displacements});
-    result.materialFrames.push_back(context.elementStates.snapshot(context.time));
+    const auto recordFrame = [&] {
+        DisplacementFrame frame{context.time, {}};
+        if (options.fields.displacement)
+            frame.displacements = context.displacements;
+        if (options.fields.reaction) {
+            frame.reactions.assign(n, 0.0);
+            for (std::size_t i = 0; i < n; ++i)
+                if (context.prescribedDisplacements[i])
+                    frame.reactions[i] = context.internalForces[i] - context.appliedLoads[i];
+        }
+        if (options.fields.material())
+            result.materialFrames.push_back(context.elementStates.snapshot(context.time, options.fields));
+        result.frames.push_back(std::move(frame));
+    };
+    const bool outputEnabled = options.outputFrequency != 0 && options.fields.any();
+    if (outputEnabled)
+        recordFrame();
+    std::size_t incrementNumber = 0;
     double fraction = 0.0, increment = options.initialIncrement;
     while (fraction < 1.0) {
         double next = std::min(1.0, fraction + increment);
@@ -109,15 +133,15 @@ NonlinearStaticResult NonlinearStaticSolver::solve(AnalysisContext &context, con
         context.elementStates.commit();
         context.displacements = std::move(u);
         context.appliedLoads = std::move(loads);
+        context.internalForces = std::move(internal);
         context.prescribedDisplacements = std::move(boundary);
         context.time = startTime + next * options.duration;
         fraction = next;
-        result.reactions.assign(n, 0.0);
-        for (std::size_t i = 0; i < n; ++i)
-            if (context.prescribedDisplacements[i])
-                result.reactions[i] = internal[i] - context.appliedLoads[i];
-        result.frames.push_back({context.time, context.displacements});
-        result.materialFrames.push_back(context.elementStates.snapshot(context.time));
+        ++incrementNumber;
+        if (outputEnabled && (incrementNumber % options.outputFrequency == 0 || fraction == 1.0))
+            recordFrame();
     }
+    if (!result.frames.empty() && options.fields.reaction)
+        result.reactions = result.frames.back().reactions;
     return result;
 }

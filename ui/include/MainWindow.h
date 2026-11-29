@@ -1,7 +1,7 @@
 #pragma once
 
-#include "ElasticResultIO.h"
 #include "FEModel.h"
+#include "StepAnalysis.h"
 #include "vtkBuilder.h"
 
 #include <QByteArray>
@@ -46,8 +46,6 @@ private:
         Solve,  // 正在求解
         Postprocess  // 后处理
     };
-    static constexpr int displacementComponentCount_ = 4;
-
     void setupLogWidget();
     void appendLog(const QString &message);
     void setupCentral();
@@ -59,7 +57,11 @@ private:
     bool switchWorkspace(Workspace workspace);
     void updateActionStates();
     bool loadSavedResults();
+    bool showResultStep();
     bool showResultFrame(int index);
+    const StepResult *selectedStep() const;
+    const FieldResultFrame *selectedFrame() const;
+    void updateResultGroups();
     void updateResultComponents();
 
     QPlainTextEdit *logWidget_ = nullptr;
@@ -69,6 +71,8 @@ private:
     FloatingToolPalette *analysisPalette_ = nullptr;
 
     QDialog *resultDialog_ = nullptr;
+    QComboBox *stepCombo_ = nullptr;
+    QComboBox *fieldCombo_ = nullptr;
     QComboBox *componentCombo_ = nullptr;
     QCheckBox *contourCheck_ = nullptr;
     QCheckBox *legendCheck_ = nullptr;
@@ -93,11 +97,12 @@ private:
     QString workingDirectory_;
     QString inputFilePath_;
     QString resultFilePath_;
+    QString legacyResultPath_;
     QByteArray inputFingerprint_;
     QByteArray displacementFingerprint_;
     FEModel currentModel_;
     vtkSmartPointer<vtkUnstructuredGrid> modelGrid_;
     vtkSmartPointer<vtkUnstructuredGrid> resultGrid_;
-    std::vector<DisplacementFrame> resultFrames_;
-    ElasticResultIO::NodalHistory nodalFrames_;
+    std::vector<StepResult> resultSteps_;
+    std::vector<DisplacementFrame> legacyFrames_;
 };

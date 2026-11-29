@@ -203,7 +203,8 @@ linalg::VectorX C3D8Element::computeLumpedMass() const {
     return mass;
 }
 
-void C3D8Element::updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state) const {
+void C3D8Element::updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state,
+                                  bool strainOnly) const {
     if (elementDisplacements.size() != dofCount() || state.committed.size() != geometryCache_.size() ||
         state.trial.size() != geometryCache_.size())
         throw std::invalid_argument("C3D8 requires 24 displacement components and 8 material points");
@@ -215,11 +216,15 @@ void C3D8Element::updateTrialState(const linalg::VectorX &elementDisplacements, 
             for (std::size_t col = 0; col < elementDisplacements.size(); ++col)
                 strain[row] += Bbar[row][col] * elementDisplacements[col];  // strain=B*displacement(全量)
         }
-        material_->integrate(state.committed[gp], strain, timeIncrement, state.trial[gp]);  // 更新当前积分点试算材料状态
+        if (strainOnly)
+            state.trial[gp].fields.strain = strain;
+        else
+            material_->integrate(state.committed[gp], strain, timeIncrement, state.trial[gp]);
     }
 }
 
-std::array<StressStrainState, 8> C3D8Element::extrapolateToNodes(const std::array<IntegrationPointState, 8> &states) {
+std::array<StressStrainState, 8> C3D8Element::extrapolateToNodes(const std::array<IntegrationPointState, 8> &states,
+                                                              bool strain, bool stress) {
     // 在高斯点构成的参考立方体内，各高斯点坐标缩放为 ±1，原单元节点坐标缩放为 ±sqrt(3)。
     static const auto weights = [] {
         linalg::Matrix<8, 8> result{};
@@ -236,8 +241,10 @@ std::array<StressStrainState, 8> C3D8Element::extrapolateToNodes(const std::arra
         for (std::size_t gp = 0; gp < states.size(); ++gp) {
             const double weight = weights[node][gp];
             for (std::size_t component = 0; component < state.strain.size(); ++component) {
-                state.strain[component] += weight * states[gp].strain[component];
-                state.stress[component] += weight * states[gp].stress[component];
+                if (strain)
+                    state.strain[component] += weight * states[gp].strain[component];
+                if (stress)
+                    state.stress[component] += weight * states[gp].stress[component];
             }
         }
         const auto finite = [](double value) { return std::isfinite(value); };
@@ -248,11 +255,12 @@ std::array<StressStrainState, 8> C3D8Element::extrapolateToNodes(const std::arra
     return nodalStates;
 }
 
-std::vector<StressStrainState> C3D8Element::extrapolateNodalStates(const std::vector<IntegrationPointState> &points) const {
+std::vector<StressStrainState> C3D8Element::extrapolateNodalStates(const std::vector<IntegrationPointState> &points,
+                                                                bool strain, bool stress) const {
     std::array<IntegrationPointState, 8> states{};
     if (points.size() != states.size())
         throw std::invalid_argument("C3D8 extrapolation requires 8 integration points");
     std::copy(points.begin(), points.end(), states.begin());
-    const auto nodalStates = extrapolateToNodes(states);
+    const auto nodalStates = extrapolateToNodes(states, strain, stress);
     return {nodalStates.begin(), nodalStates.end()};
 }

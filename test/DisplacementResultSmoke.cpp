@@ -1,8 +1,10 @@
+#include "AbaqusInpReader.h"
 #include "AnalysisProblemBuilder.h"
 #include "DisplacementResultIO.h"
 #include "ElasticResultIO.h"
 #include "FEModel.h"
 #include "LinearStaticSolver.h"
+#include "StepResultIO.h"
 #include "vtkBuilder.h"
 #include "vtkScene.h"
 
@@ -24,9 +26,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <iostream>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <stdexcept>
 
 namespace {
@@ -264,12 +268,181 @@ void checkNodalResults() {
            "An incomplete integration-point CSV was accepted");
 }
 
+void checkStepResults(const std::filesystem::path &beamPath) {
+    const AbaqusInpReader reader;
+    const auto beam = reader.read(beamPath);
+    if (!beam.success())
+        throw std::runtime_error("Beam import failed: " + beam.error);
+    const auto &beamSteps = beam.model.steps;
+    expect(beamSteps.size() == 6 && beamSteps.front().type == AnalysisType::Frequency &&
+               beamSteps.front().name == "MODES" && beamSteps.front().output.fields.displacement &&
+               beamSteps.back().name == "LOAD_SPAN_RIGHT" && beamSteps.back().boundaries.size() == 5 &&
+               beamSteps.back().output.fields.displacement && beamSteps.back().output.fields.reaction &&
+               beamSteps.back().output.fields.strain && beamSteps.back().output.fields.stress,
+           "Beam step, boundary or output data did not import");
+
+    QTemporaryDir directory;
+    expect(directory.isValid(), "Could not create multi-step test directory");
+    const auto inputPath = directory.filePath(QStringLiteral("test.inp"));
+    QFile input(inputPath);
+    expect(input.open(QIODevice::WriteOnly), "Could not create multi-step INP");
+    const QByteArray deck = R"inp(*Node
+1, 0, 0, 0
+2, 1, 0, 0
+3, 1, 1, 0
+4, 0, 1, 0
+5, 0, 0, 1
+6, 1, 0, 1
+7, 1, 1, 1
+8, 0, 1, 1
+*Element, type=C3D8, elset=Body
+1, 1, 2, 3, 4, 5, 6, 7, 8
+*Nset, nset=Left
+1, 4, 5, 8
+*Nset, nset=Right
+2, 3, 6, 7
+*Material, name=Solid
+*Elastic
+1000, 0.25
+*Solid Section, elset=Body, material=Solid
+*Boundary
+Left, 1, 3
+*Step, name=Apply, nlgeom=YES
+*Static
+1, 2
+*Cload
+Right, 1, 2
+*Output, field
+*Node Output
+U
+*End Step
+*Step, name=Modify
+*Static
+*Cload, op=MOD
+right, 1, 4
+*Output, field
+*Node Output
+RF
+*End Step
+*Step, name=Replace
+*Static
+*Cload, op=NEW
+3, 1, 1
+*Output, field
+*Element Output, directions=YES
+E
+*End Step
+*Step, name=Inherit
+*Static
+*End Step
+*Step, name=StressOnly
+*Static
+*Output, field
+*Element Output
+S
+*End Step
+*Step, name=Quiet
+*Static
+*Output, field, frequency=0
+*Node Output
+U, RF
+*End Step
+)inp";
+    expect(input.write(deck) == deck.size(), "Could not write multi-step INP");
+    input.close();
+    const auto model = reader.read(inputPath.toStdWString());
+    if (!model.success())
+        throw std::runtime_error("Multi-step import failed: " + model.error);
+    expect(model.model.steps[2].loads.size() == 1 && model.model.steps[3].loads.size() == 1,
+           "OP=NEW did not replace and propagate the load");
+    const auto steps = solveSteps(model.model, LinearStaticConstraintMethod::Reduction);
+    expect(steps.size() == 6 && steps[0].frames.front().nodal.time == 2.0 &&
+               steps[0].frames.front().nodal.displacements[3] > 0.0 &&
+               steps[0].frames.front().nodal.reactions.empty() && steps[0].frames.front().material.nodes.empty(),
+           "Displacement-only step generated unrequested results");
+    const auto &rf = steps[1].frames.front().nodal;
+    expect(rf.displacements.empty() && std::abs(std::accumulate(rf.reactions.begin(), rf.reactions.end(), 0.0) + 16.0) < 1e-10,
+           "Reaction-only step did not use MOD loads and inherited boundaries");
+    const auto &strain = steps[2].frames.front().material;
+    expect(steps[3].fields.strain && steps[3].frames.front().material.nodes == strain.nodes &&
+               strain.integrationPoints[0][0].stress[0] == 0.0 && strain.integrationPoints[0][0].strain[0] != 0.0 &&
+               steps[5].frames.empty() && !steps[5].fields.any(),
+           "Strain field, inherited request or FREQUENCY=0 was incorrect");
+
+    QString error;
+    const auto fingerprint = DisplacementResultIO::fingerprint(inputPath, error);
+    const auto outputPath = directory.filePath(QStringLiteral("test.results"));
+    expect(StepResultIO::save(outputPath, model.model.mesh, steps, fingerprint, error), "Could not write multi-step results");
+    const auto loaded = StepResultIO::load(outputPath, model.model.mesh, fingerprint, error);
+    expect(loaded.size() == steps.size() && loaded[1].name == "Modify" && loaded[1].frames[0].nodal.reactions == rf.reactions &&
+               loaded[2].frames[0].nodal.displacements.empty() &&
+               loaded[2].frames[0].material.integrationPoints[0][0].strain == strain.integrationPoints[0][0].strain &&
+               !loaded[4].fields.strain && loaded[4].frames[0].material.nodes[0][6] != 0.0 &&
+               loaded[5].frames.empty(), "Selective named step results did not round-trip");
+    expect(StepResultIO::load(outputPath, model.model.mesh, QByteArray(64, '0'), error).empty(),
+           "Results accepted another INP fingerprint");
+    auto invalid = steps;
+    invalid[1].frames[0].nodal.reactions.pop_back();
+    expect(!StepResultIO::save(outputPath, model.model.mesh, invalid, fingerprint, error) &&
+               StepResultIO::load(outputPath, model.model.mesh, fingerprint, error).size() == steps.size(),
+           "An invalid selective frame replaced a valid result");
+
+    const auto grid = vtkBuilder{}.build(model.model.mesh);
+    const auto &u = loaded[0].frames[0].nodal.displacements;
+    expect(grid.success() && vtkBuilder::setDisplacements(grid.grid, u) && vtkBuilder::setDisplacements(grid.grid, {}) &&
+               vtkBuilder::setReactions(grid.grid, loaded[1].frames[0].nodal.reactions) &&
+               !grid.grid->GetPointData()->GetArray("DisplacementX") && grid.grid->GetPointData()->GetArray("ReactionX") &&
+               vtkBuilder::setNodalFields(grid.grid, loaded[2].frames[0].material.nodes, loaded[2].fields) &&
+               grid.grid->GetPointData()->GetArray("Strain11") && !grid.grid->GetPointData()->GetArray("Stress11") &&
+               vtkBuilder::setNodalFields(grid.grid, loaded[4].frames[0].material.nodes, loaded[4].fields) &&
+               !grid.grid->GetPointData()->GetArray("Strain11") && grid.grid->GetPointData()->GetArray("Stress11"),
+           "Switching steps kept an old contour array or omitted a requested array");
+
+    auto explicitModel = model.model;
+    explicitModel.materials.front().density = 1.0;
+    explicitModel.analysisType = AnalysisType::ExplicitDynamics;
+    explicitModel.steps.resize(1);
+    auto &explicitStep = explicitModel.steps.front();
+    explicitStep.type = AnalysisType::ExplicitDynamics;
+    explicitStep.explicitDynamics = ExplicitDynamicsStep{0.05, std::nullopt};
+    explicitStep.output.fields = {false, true, false, false};
+    explicitStep.output.frequency = 2;
+    const auto explicitResults = solveSteps(explicitModel, LinearStaticConstraintMethod::Reduction);
+    const auto &explicitFrames = explicitResults.front().frames;
+    expect(explicitFrames.size() >= 2 && explicitFrames.front().nodal.time == 0.0 &&
+               explicitFrames.back().nodal.time == 0.05 &&
+               explicitFrames.back().nodal.reactions.size() == 3 * explicitModel.mesh.nodes.size() &&
+               explicitFrames.back().nodal.displacements.empty() && explicitFrames.back().material.nodes.empty(),
+           "Explicit dynamics did not record the requested reactions at the requested frames");
+
+    auto plastic = model.model;
+    plastic.materials.front().plasticity = MisesPlasticityData{{{1.0, 0.0}, {1.2, 0.1}}};
+    plastic.steps.resize(2);
+    auto &loading = plastic.steps[0];
+    loading.loads.clear();
+    loading.boundaries.insert(loading.boundaries.end(), {{"Right", 1, 0.02}, {"Right", 2, 0.0}, {"Right", 3, 0.0}});
+    loading.output.frequency = 0;
+    auto &unloading = plastic.steps[1];
+    unloading.loads.clear();
+    unloading.boundaries = loading.boundaries;
+    unloading.boundaries[3].displacement = 0.0;
+    unloading.output.frequency = 3;
+    const auto plasticResults = solveSteps(plastic, LinearStaticConstraintMethod::Reduction);
+    const auto &unloadedFrames = plasticResults[1].frames;
+    expect(plasticResults[0].frames.empty() && unloadedFrames.front().nodal.time == 0.0 &&
+               unloadedFrames.back().nodal.time == 1.0 && unloadedFrames[1].nodal.time > 0.2 &&
+               std::abs(unloadedFrames.back().nodal.reactions[0]) > 0.01,
+           "Plastic state did not survive a step with suppressed output, or frame sampling was incorrect");
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char **argv) {
     try {
         checkResults();
         checkNodalResults();
+        if (argc > 1)
+            checkStepResults(argv[1]);
         std::cout << "Displacement result smoke test passed\n";
         return 0;
     } catch (const std::exception &error) {

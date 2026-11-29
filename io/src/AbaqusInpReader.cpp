@@ -1,5 +1,6 @@
 #include "AbaqusInpReader.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -19,7 +20,10 @@ enum Section {
     Plastic,  // *PLASTIC塑性材料
     Density,  // *DENSITY材料密度
     ExplicitTime,  // *DYNAMIC, EXPLICIT总时间和可选固定时间步长
+    StaticTime,
     SmoothAmplitude,  // SMOOTH STEP幅值的时间和值对
+    NodeOutput,
+    ElementOutput,
 };
 
 enum class StepState {
@@ -38,6 +42,15 @@ struct SectionAssignment {
 struct BoundaryRow {
     std::vector<std::string> fields;
     std::size_t lineNumber;
+    std::optional<std::size_t> step;
+};
+
+struct StepKeywords {
+    std::optional<bool> replaceLoads;
+    std::optional<bool> replaceBoundaries;
+    bool fieldOutput = false;
+    bool clearsFieldOutput = false;
+    bool staticTime = false;
 };
 
 std::string trim(const std::string &text) {
@@ -104,9 +117,9 @@ bool parseDouble(const std::string &field, double &value) {
     return (stream >> value) && stream.eof() && std::isfinite(value);
 }
 
-bool parseDof(const std::string &field, int &dof) {
+bool parseDof(const std::string &field, int &dof, int maximum = 3) {
     MeshId value{};
-    if (!parseId(field, value) || value < 1 || value > 3)
+    if (!parseId(field, value) || value < 1 || value > maximum)
         return false;
     dof = static_cast<int>(value);
     return true;
@@ -119,33 +132,59 @@ NodeTarget parseNodeTarget(const std::string &field) {
     return field;
 }
 
-bool appendBoundary(const std::vector<std::string> &fields, bool legacyFormat, FEModel &model) {
+bool appendBoundary(const std::vector<std::string> &fields, bool legacyFormat, std::vector<NodalBoundary> &boundaries,
+                    bool &hasRotations) {
     int firstDof{};
-    if (fields.size() < 2 || fields.size() > 4 || fields[0].empty() || !parseDof(fields[1], firstDof))
+    if (fields.size() < 2 || fields.size() > 4 || fields[0].empty() ||
+        !parseDof(fields[1], firstDof, legacyFormat ? 3 : 6))
         return false;
 
     double displacement = 0.0;
     if (legacyFormat && (fields.size() == 3 || (fields.size() == 4 && fields[3].empty()))) {
         if (!parseDouble(fields[2], displacement))
             return false;
-        model.boundaries.push_back({fields[0], firstDof, displacement});
+        boundaries.push_back({fields[0], firstDof, displacement});
         return true;
     }
 
     int lastDof = firstDof;
-    if (fields.size() >= 3 && !fields[2].empty() && (!parseDof(fields[2], lastDof) || lastDof < firstDof))
+    if (fields.size() >= 3 && !fields[2].empty() && (!parseDof(fields[2], lastDof, 6) || lastDof < firstDof))
         return false;
     if (fields.size() == 4 && !fields[3].empty() && !parseDouble(fields[3], displacement))
         return false;
 
     const auto target = parseNodeTarget(fields[0]);
-    for (int dof = firstDof; dof <= lastDof; ++dof)
-        model.boundaries.push_back({target, dof, displacement});
+    hasRotations = lastDof > 3;
+    for (int dof = firstDof; dof <= std::min(lastDof, 3); ++dof)
+        boundaries.push_back({target, dof, displacement});
     return true;
 }
 
 std::string lineMessage(std::size_t lineNumber, const std::string &message) {
     return "第 " + std::to_string(lineNumber) + " 行：" + message;
+}
+
+bool readOperation(const std::vector<std::string> &fields, std::optional<bool> &previous) {
+    const auto op = toUpperAscii(keywordValue(fields, "OP"));
+    const bool replace = op == "NEW";
+    if ((!op.empty() && !replace && op != "MOD") || (previous && *previous != replace))
+        return false;
+    previous = replace;
+    return true;
+}
+
+template <typename Condition>
+void inheritConditions(std::vector<Condition> &current, const std::vector<Condition> &previous, bool replace) {
+    if (replace)
+        return;
+    std::map<NodeTarget, std::unordered_set<int>> redefined;
+    for (const auto &condition : current)
+        redefined[condition.target].insert(condition.degreeOfFreedom);
+    for (const auto &condition : previous) {
+        const auto target = redefined.find(condition.target);
+        if (target == redefined.end() || target->second.count(condition.degreeOfFreedom) == 0)
+            current.push_back(condition);
+    }
 }
 
 AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, AbaqusReadMode mode) const {
@@ -167,8 +206,10 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     std::unordered_map<std::string, std::string> nodeSetNames;
     StepState stepState = StepState::ModelData;
     std::size_t stepLine = 0;
-    bool nonlinearStep = false;
-    bool perturbationStep = false;
+    std::vector<StepKeywords> stepKeywords;
+    std::vector<std::string> instances;
+    std::unordered_set<std::string> stepNames;
+    bool fieldOutput = false;
     bool directExplicitTime = false;
     std::string unsupportedExplicitFeature;
     bool hasConcentratedLoad = false;
@@ -197,45 +238,67 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             currentLoadAmplitude.clear();
             currentAmplitude = nullptr;
             if (stepState == StepState::NeedsProcedure) {  // 已读到*STEP, 等待分析过程卡片
+                auto &step = model.steps.back();
                 if (keyword == "*STATIC") {
-                    if (nonlinearStep || perturbationStep || fields.size() != 1) {
-                        result.error = lineMessage(lineNumber, "当前仅支持小变形静力分析，暂不支持该 *STEP 或 *STATIC 选项");
+                    if (fields.size() != 1) {
+                        result.error = lineMessage(lineNumber, "暂不支持该 *STATIC 选项");
                         return result;
                     }
-                    model.analysisType = AnalysisType::Static;  // 静力分析
+                    if (!step.perturbation)
+                        section = Section::StaticTime;
+                } else if (keyword == "*FREQUENCY" && step.perturbation) {
+                    step.type = AnalysisType::Frequency;
+                    result.warnings.push_back(lineMessage(lineNumber, "已读取模态步 " + step.name + "，当前求解器暂不计算模态"));
                 } else if (keyword == "*DYNAMIC" && hasKeywordFlag(fields, "EXPLICIT")) {
                     directExplicitTime = hasKeywordFlag(fields, "DIRECT USER CONTROL");
-                    if (nonlinearStep || perturbationStep || fields.size() != (directExplicitTime ? 3u : 2u)) {
+                    if (step.perturbation || fields.size() != (directExplicitTime ? 3u : 2u)) {
                         result.error = lineMessage(lineNumber, "当前仅支持小变形显式动力分析及 DIRECT USER CONTROL 步长选项");
                         return result;
                     }
-                    model.analysisType = AnalysisType::ExplicitDynamics;  // 显式动力分析
+                    step.type = AnalysisType::ExplicitDynamics;
                     section = Section::ExplicitTime;
                 } else {
-                    result.error = lineMessage(lineNumber, "*STEP 后需要 *STATIC 或 *DYNAMIC, EXPLICIT，当前为 " + keyword);
+                    result.error = lineMessage(lineNumber, "不支持的分析过程：" + keyword);
                     return result;
                 }
                 stepState = StepState::InStep;
             } else if (keyword == "*STEP") {
-                if (stepState != StepState::ModelData) {
-                    result.error = lineMessage(lineNumber, "当前仅支持一个分析步");
+                if (stepState != StepState::ModelData && stepState != StepState::Ended) {
+                    result.error = lineMessage(lineNumber, "前一个 *STEP 缺少 *END STEP");
                     return result;
                 }
                 stepLine = lineNumber;
                 stepState = StepState::NeedsProcedure;  // 进入分析过程卡片状态
-                nonlinearStep = hasKeywordFlag(fields, "NLGEOM") || toUpperAscii(keywordValue(fields, "NLGEOM")) == "YES";
-                perturbationStep = hasKeywordFlag(fields, "PERTURBATION");
+                auto &step = model.steps.emplace_back();
+                step.name = keywordValue(fields, "NAME");
+                if (step.name.empty())
+                    step.name = "Step-" + std::to_string(model.steps.size());
+                if (!stepNames.insert(toUpperAscii(step.name)).second) {
+                    result.error = lineMessage(lineNumber, "分析步名称重复：" + step.name);
+                    return result;
+                }
+                step.perturbation = hasKeywordFlag(fields, "PERTURBATION");
+                if (hasKeywordFlag(fields, "NLGEOM") || toUpperAscii(keywordValue(fields, "NLGEOM")) == "YES")
+                    result.warnings.push_back(lineMessage(lineNumber, "NLGEOM=YES 已忽略，按小变形处理"));
+                stepKeywords.emplace_back();
+                fieldOutput = false;
             } else if (keyword == "*END STEP") {
                 if (stepState != StepState::InStep) {
                     result.error = lineMessage(lineNumber, "*END STEP 缺少对应的 *STEP");
                     return result;
                 }
+                if (model.steps.back().type == AnalysisType::ExplicitDynamics && !model.steps.back().explicitDynamics) {
+                    result.error = lineMessage(stepLine, "*DYNAMIC, EXPLICIT 缺少总时间数据行");
+                    return result;
+                }
                 stepState = StepState::Ended;
-            } else if (keyword == "*STATIC" || keyword == "*DYNAMIC") {
+            } else if (keyword == "*STATIC" || keyword == "*DYNAMIC" || keyword == "*FREQUENCY") {
                 result.error = lineMessage(lineNumber, "分析过程卡片必须紧跟 *STEP, 每个分析步只能定义一次分析过程");
                 return result;
             } else if (keyword == "*NODE") {
                 section = Section::Node;
+            } else if (keyword == "*INSTANCE") {
+                instances.push_back(toUpperAscii(keywordValue(fields, "NAME")));
             } else if (keyword == "*ELEMENT") {
                 const std::string type = toUpperAscii(keywordValue(fields, "TYPE"));
                 if (type.empty()) {
@@ -270,12 +333,19 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 model.nodeSets.try_emplace(currentNodeSetName);
                 section = Section::NodeSet;
             } else if (keyword == "*LOAD") {
+                if (stepState == StepState::Ended) {
+                    result.error = lineMessage(lineNumber, "*LOAD 必须位于分析步内");
+                    return result;
+                }
                 section = Section::Load;
             } else if (keyword == "*CLOAD") {
                 currentLoadAmplitude = toUpperAscii(keywordValue(fields, "AMPLITUDE"));
-                if (fields.size() != 1 &&
-                    (fields.size() != 2 || currentLoadAmplitude.empty() || model.analysisType != AnalysisType::ExplicitDynamics)) {
-                    result.error = lineMessage(lineNumber, "*CLOAD 仅在显式分析步支持 AMPLITUDE 参数");
+                const auto op = keywordValue(fields, "OP");
+                const bool inStep = stepState == StepState::InStep;
+                if (stepState == StepState::Ended || fields.size() != 1u + !currentLoadAmplitude.empty() + !op.empty() ||
+                    (!op.empty() && !inStep) || (inStep && !readOperation(fields, stepKeywords.back().replaceLoads)) ||
+                    (!currentLoadAmplitude.empty() && (!inStep || model.steps.back().type != AnalysisType::ExplicitDynamics))) {
+                    result.error = lineMessage(lineNumber, "*CLOAD 支持一致的 OP=NEW/MOD，AMPLITUDE 仅用于显式动力步");
                     return result;
                 }
                 hasConcentratedLoad = true;
@@ -298,11 +368,60 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 currentAmplitude = &amplitude->second;
                 section = Section::SmoothAmplitude;
             } else if (keyword == "*BOUNDARY") {
-                if (fields.size() != 1) {
-                    result.error = lineMessage(lineNumber, "暂不支持 *BOUNDARY 的关键字参数");
+                const auto op = keywordValue(fields, "OP");
+                const bool inStep = stepState == StepState::InStep;
+                if (stepState == StepState::Ended || fields.size() != 1u + !op.empty() || (!op.empty() && !inStep) ||
+                    (inStep && !readOperation(fields, stepKeywords.back().replaceBoundaries))) {
+                    result.error = lineMessage(lineNumber, "*BOUNDARY 支持一致的 OP=NEW/MOD");
                     return result;
                 }
                 section = Section::Boundary;
+            } else if (keyword == "*OUTPUT" && stepState == StepState::InStep) {
+                fieldOutput = hasKeywordFlag(fields, "FIELD");
+                auto &stepData = stepKeywords.back();
+                const auto op = toUpperAscii(keywordValue(fields, "OP"));
+                if (!fieldOutput) {
+                    if (hasKeywordFlag(fields, "HISTORY") && (op.empty() || op == "NEW"))
+                        stepData.clearsFieldOutput = true;
+                    result.warnings.push_back(lineMessage(lineNumber, "仅支持 *OUTPUT, FIELD，已跳过该输出请求"));
+                    continue;
+                }
+                auto &output = model.steps.back().output;
+                const auto frequency = keywordValue(fields, "FREQUENCY");
+                const auto intervals = keywordValue(fields, "NUMBER INTERVAL");
+                const auto variable = toUpperAscii(keywordValue(fields, "VARIABLE"));
+                const auto name = keywordValue(fields, "NAME");
+                MeshId value{};
+                if (stepData.fieldOutput || (!op.empty() && op != "NEW") ||
+                    fields.size() != 2u + !op.empty() + !frequency.empty() + !intervals.empty() + !variable.empty() + !name.empty() ||
+                    (!frequency.empty() && !intervals.empty()) ||
+                    (!frequency.empty() && (!parseId(frequency, value) || value < 0)) ||
+                    (!intervals.empty() && (!parseId(intervals, value) || value <= 0 ||
+                                          model.steps.back().type != AnalysisType::ExplicitDynamics)) ||
+                    (!variable.empty() && variable != "PRESELECT" && variable != "ALL")) {
+                    result.error = lineMessage(lineNumber, "每步支持一组全域 FIELD 输出（OP=NEW、FREQUENCY 或显式 NUMBER INTERVAL）");
+                    return result;
+                }
+                stepData.fieldOutput = true;
+                output.fields = {};
+                if (!variable.empty())
+                    output.fields = {true, true, true, true};
+                if (!frequency.empty())
+                    output.frequency = static_cast<std::size_t>(value);
+                if (!intervals.empty())
+                    output.intervals = static_cast<std::size_t>(value);
+            } else if ((keyword == "*NODE OUTPUT" || keyword == "*ELEMENT OUTPUT") && stepState == StepState::InStep && fieldOutput) {
+                const bool nodeOutput = keyword == "*NODE OUTPUT";
+                const auto directions = toUpperAscii(keywordValue(fields, "DIRECTIONS"));
+                const auto position = toUpperAscii(keywordValue(fields, "POSITION"));
+                if (fields.size() == 1 ||
+                    (!nodeOutput && fields.size() == 1u + !directions.empty() + !position.empty() &&
+                     (directions.empty() || directions == "YES" || directions == "NO") &&
+                     (position.empty() || position == "INTEGRATION POINTS"))) {
+                    section = nodeOutput ? Section::NodeOutput : Section::ElementOutput;
+                } else {
+                    result.warnings.push_back(lineMessage(lineNumber, "暂不支持带区域或位置参数的 " + keyword + "，已跳过该请求"));
+                }
             } else if (keyword == "*SOLID SECTION") {
                 const std::string setName = keywordValue(fields, "ELSET");
                 const std::string materialName = keywordValue(fields, "MATERIAL");
@@ -396,7 +515,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 return result;
             }
             auto target = section == Section::Load ? NodeTarget{parts[0]} : parseNodeTarget(parts[0]);
-            model.loads.push_back({std::move(target), dof, value, currentLoadAmplitude});
+            auto &loads = stepState == StepState::InStep ? model.steps.back().loads : model.loads;
+            loads.push_back({std::move(target), dof, value, currentLoadAmplitude});
         } else if (section == Section::SmoothAmplitude) {
             while (!parts.empty() && parts.back().empty())
                 parts.pop_back();
@@ -414,7 +534,25 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 currentAmplitude->push_back(point);
             }
         } else if (section == Section::Boundary) {
-            boundaryRows.push_back({std::move(parts), lineNumber});
+            boundaryRows.push_back({std::move(parts), lineNumber,
+                                    stepState == StepState::InStep ? std::optional<std::size_t>{model.steps.size() - 1} : std::nullopt});
+        } else if (section == Section::NodeOutput || section == Section::ElementOutput) {
+            auto &output = model.steps.back().output.fields;
+            for (const auto &part : parts) {
+                const auto name = toUpperAscii(part);
+                if (name.empty())
+                    continue;
+                if (section == Section::NodeOutput && name == "U")
+                    output.displacement = true;
+                else if (section == Section::NodeOutput && name == "RF")
+                    output.reaction = true;
+                else if (section == Section::ElementOutput && name == "S")
+                    output.stress = true;
+                else if (section == Section::ElementOutput && name == "E")
+                    output.strain = true;
+                else
+                    result.warnings.push_back(lineMessage(lineNumber, "暂不支持输出变量 " + name));
+            }
         } else if (section == Section::Elastic) {
             IsotropicElasticData elastic;
             if (parts.size() < 2 || !parseDouble(parts[0], elastic.youngModulus) || !parseDouble(parts[1], elastic.poissonRatio)) {
@@ -452,14 +590,35 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 parts.pop_back();
             double duration{};
             double increment{};
-            if (model.explicitDynamicsStep || parts.size() != 2 || !parseDouble(parts[1], duration) || duration <= 0.0 ||
+            auto &step = model.steps.back();
+            if (step.explicitDynamics || parts.size() != 2 || !parseDouble(parts[1], duration) || duration <= 0.0 ||
                 (directExplicitTime ? (!parseDouble(parts[0], increment) || increment <= 0.0) : !parts[0].empty())) {
                 result.error = lineMessage(lineNumber,
                                            "*DYNAMIC, EXPLICIT 需要正的总时间。首列在 DIRECT USER CONTROL 下填写正步长，其余情况留空");
                 return result;
             }
-            model.explicitDynamicsStep =
+            step.explicitDynamics =
                 ExplicitDynamicsStep{duration, directExplicitTime ? std::optional<double>{increment} : std::nullopt};
+            step.duration = duration;
+        } else if (section == Section::StaticTime) {
+            auto &step = model.steps.back();
+            auto &stepData = stepKeywords.back();
+            double initial{}, minimum{}, maximum{};
+            if (stepData.staticTime || parts.size() > 4 ||
+                (!parts[0].empty() && (!parseDouble(parts[0], initial) || initial <= 0.0)) ||
+                (parts.size() > 1 && !parts[1].empty() && (!parseDouble(parts[1], step.duration) || step.duration <= 0.0)) ||
+                (parts.size() > 2 && !parts[2].empty() && (!parseDouble(parts[2], minimum) || minimum <= 0.0)) ||
+                (parts.size() > 3 && !parts[3].empty() && (!parseDouble(parts[3], maximum) || maximum <= 0.0))) {
+                result.error = lineMessage(lineNumber, "*STATIC 需要有效的初始增量、步时长、最小和最大增量");
+                return result;
+            }
+            stepData.staticTime = true;
+            if (initial > 0.0)
+                step.initialIncrement = initial;
+            if (minimum > 0.0)
+                step.minimumIncrement = minimum;
+            if (maximum > 0.0)
+                step.maximumIncrement = maximum;
         }
     }
     if (input.bad() || !input.eof()) {
@@ -476,15 +635,11 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             lineMessage(stepLine, stepState == StepState::NeedsProcedure ? "*STEP 缺少分析过程卡片" : "*STEP 缺少 *END STEP");
         return result;
     }
-    if (model.analysisType == AnalysisType::ExplicitDynamics) {
-        if (!unsupportedExplicitFeature.empty()) {
-            result.error = unsupportedExplicitFeature;
-            return result;
-        }
-        if (!model.explicitDynamicsStep) {
-            result.error = lineMessage(stepLine, "*DYNAMIC, EXPLICIT 缺少总时间数据行");
-            return result;
-        }
+    const bool hasExplicit = std::any_of(model.steps.begin(), model.steps.end(),
+                                        [](const AnalysisStep &step) { return step.type == AnalysisType::ExplicitDynamics; });
+    if (hasExplicit && !unsupportedExplicitFeature.empty()) {
+        result.error = unsupportedExplicitFeature;
+        return result;
     }
     if (model.mesh.nodes.empty() || model.mesh.elements.empty()) {
         result.error = "未读取到有效网格";
@@ -492,11 +647,15 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     }
     const bool legacyBoundaryFormat = stepLine == 0 && !hasConcentratedLoad;
     for (const auto &row : boundaryRows) {
-        if (!appendBoundary(row.fields, legacyBoundaryFormat, model)) {
+        auto &boundaries = row.step ? model.steps[*row.step].boundaries : model.boundaries;
+        bool hasRotations = false;
+        if (!appendBoundary(row.fields, legacyBoundaryFormat, boundaries, hasRotations)) {
             result.error =
-                lineMessage(row.lineNumber, "*BOUNDARY 需要 节点编号或节点集名称, 起始自由度, 结束自由度, 位移值（自由度范围为 1–3）");
+                lineMessage(row.lineNumber, "*BOUNDARY 需要 节点编号或节点集名称, 起始自由度, 结束自由度, 位移值");
             return result;
         }
+        if (hasRotations)
+            result.warnings.push_back(lineMessage(row.lineNumber, "当前实体求解器只处理平移自由度 1–3，已忽略转动约束"));
     }
 
     std::unordered_set<MeshId> nodeIds;
@@ -512,7 +671,24 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             return false;
         }
         auto &name = std::get<std::string>(target);
-        const auto setName = nodeSetNames.find(toUpperAscii(name));
+        auto lookup = toUpperAscii(name);
+        auto setName = nodeSetNames.find(lookup);
+        if (setName == nodeSetNames.end() && instances.size() == 1 && !instances.front().empty()) {
+            const auto prefix = instances.front() + '.';
+            if (lookup.compare(0, prefix.size(), prefix) == 0) {
+                lookup.erase(0, prefix.size());
+                MeshId nodeId{};
+                if (parseId(lookup, nodeId)) {
+                    if (nodeIds.count(nodeId) == 0) {
+                        result.error = conditionName + "引用的节点不存在：" + name;
+                        return false;
+                    }
+                    target = nodeId;
+                    return true;
+                }
+                setName = nodeSetNames.find(lookup);
+            }
+        }
         if (setName == nodeSetNames.end() || model.nodeSets.at(setName->second).empty()) {
             result.error = conditionName + "引用的节点集不存在或为空：" + name;
             return false;
@@ -520,20 +696,61 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         name = setName->second;
         return true;
     };
-    for (auto &load : model.loads) {
-        if (!validateTarget(load.target, "载荷"))
-            return result;
-        if (!load.amplitudeName.empty()) {
-            const auto amplitude = model.smoothStepAmplitudes.find(load.amplitudeName);
-            if (amplitude == model.smoothStepAmplitudes.end() || amplitude->second.empty()) {
-                result.error = "*CLOAD引用的SMOOTH STEP幅值不存在, 缺少数据或定义类型不受支持: " + load.amplitudeName;
-                return result;
+    const auto validateConditions = [&](auto &loads, auto &boundaries) {
+        for (auto &load : loads) {
+            if (!validateTarget(load.target, "载荷"))
+                return false;
+            if (!load.amplitudeName.empty()) {
+                const auto amplitude = model.smoothStepAmplitudes.find(load.amplitudeName);
+                if (amplitude == model.smoothStepAmplitudes.end() || amplitude->second.empty()) {
+                    result.error = "*CLOAD引用的SMOOTH STEP幅值不存在, 缺少数据或定义类型不受支持: " + load.amplitudeName;
+                    return false;
+                }
             }
         }
-    }
-    for (auto &boundary : model.boundaries) {
-        if (!validateTarget(boundary.target, "边界条件"))
+        return std::all_of(boundaries.begin(), boundaries.end(),
+                           [&](auto &boundary) { return validateTarget(boundary.target, "边界条件"); });
+    };
+    if (!validateConditions(model.loads, model.boundaries))
+        return result;
+    const AnalysisStep *general = nullptr;
+    const AnalysisStep *perturbation = nullptr;
+    for (std::size_t i = 0; i < model.steps.size(); ++i) {
+        auto &step = model.steps[i];
+        const auto &keywords = stepKeywords[i];
+        if (!validateConditions(step.loads, step.boundaries))
             return result;
+        if (!step.perturbation)
+            inheritConditions(step.loads, general ? general->loads : model.loads, keywords.replaceLoads.value_or(false));
+        // 扰动荷载单独定义，约束位置沿用基准状态，约束值表示相对基准的位移变化。
+        const auto &previousBoundaries = general ? general->boundaries : model.boundaries;
+        const auto localBoundaryCount = step.boundaries.size();
+        inheritConditions(step.boundaries, previousBoundaries, keywords.replaceBoundaries.value_or(false));
+        if (step.perturbation)
+            for (std::size_t j = localBoundaryCount; j < step.boundaries.size(); ++j)
+                step.boundaries[j].displacement = 0.0;
+        const auto *previousOutput = step.perturbation ? perturbation : general;
+        if (!keywords.fieldOutput) {
+            if (keywords.clearsFieldOutput)
+                step.output.fields = {};
+            else if (previousOutput)
+                step.output = previousOutput->output;
+        }
+        if (step.perturbation) {
+            perturbation = &step;
+        } else {
+            general = &step;
+            perturbation = nullptr;
+        }
+    }
+    if (!model.steps.empty()) {
+        const auto first = std::find_if(model.steps.begin(), model.steps.end(),
+                                        [](const AnalysisStep &step) { return step.type != AnalysisType::Frequency; });
+        const auto &step = first == model.steps.end() ? model.steps.front() : *first;
+        model.analysisType = step.type;
+        model.explicitDynamicsStep = step.explicitDynamics;
+        model.loads = step.loads;
+        model.boundaries = step.boundaries;
     }
     std::unordered_map<std::string, std::string> materialNames;
     for (const MaterialData &material : model.materials) {

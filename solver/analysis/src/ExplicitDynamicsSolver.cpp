@@ -88,7 +88,8 @@ double evaluateSmoothStep(const SmoothStepAmplitude &amplitude, double time) {
 }  // namespace
 
 ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProblem &problem, const ExplicitDynamicsStep &step,
-                                                     std::size_t outputIntervals) const {
+                                                     std::size_t outputIntervals, const ResultFields &fields,
+                                                     std::optional<std::size_t> outputFrequency) const {
     if (!std::isfinite(step.duration) || step.duration <= 0.0 ||
         (step.timeIncrement && (!std::isfinite(*step.timeIncrement) || *step.timeIncrement <= 0.0)))
         throw std::invalid_argument("Explicit step duration and time increment must be finite and positive");
@@ -98,7 +99,7 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
         throw std::invalid_argument("Explicit dynamics problem dimensions do not match");
     validateTimeDependentLoads(problem);
 
-    ExplicitDynamicsResult result{linalg::VectorX(size), linalg::VectorX(size), linalg::VectorX(size), linalg::VectorX(size), 0.0};
+    ExplicitDynamicsResult result{linalg::VectorX(size), linalg::VectorX(size), linalg::VectorX(size), {}, 0.0};
     std::vector<std::size_t> freeDofs;
     for (std::size_t dof = 0; dof < size; ++dof) {
         const auto prescribed = problem.prescribedDisplacements[dof];
@@ -141,25 +142,43 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
         }
     };
 
-    ElementStatesManager states(problem.elementDefinitions, size);
+    const std::vector<AnalysisElement> noElementDefinitions;
+    ElementStatesManager states(fields.material() ? problem.elementDefinitions : noElementDefinitions, size);
     double stateTime = 0.0;
     const auto recordMaterialState = [&] {
         if (states.empty())
             return;
         // 当前为线弹性，材料状态可以在输出步更新；时间积分仍使用单元弹性刚度。
-        states.updateTrial(result.displacements, result.time - stateTime);
+        states.updateTrial(result.displacements, result.time - stateTime, !fields.stress);
         states.commit();
         stateTime = result.time;
-        result.elasticFrames.push_back(states.snapshot(result.time));
+        result.elasticFrames.push_back(states.snapshot(result.time, fields));
+    };
+    const auto reactions = [&] {
+        linalg::VectorX values(size);
+        for (std::size_t dof = 0; dof < size; ++dof) {
+            if (problem.prescribedDisplacements[dof]) {
+                values[dof] = internalForces[dof] - appliedForces[dof];
+                if (!std::isfinite(values[dof]))
+                    throw std::overflow_error("Non-finite reaction in explicit dynamics");
+            }
+        }
+        return values;
     };
     const auto recordFrame = [&] {
         recordMaterialState();
-        result.frames.push_back({result.time, result.displacements});
+        DisplacementFrame frame{result.time, {}};
+        if (fields.displacement)
+            frame.displacements = result.displacements;
+        if (fields.reaction)
+            frame.reactions = reactions();
+        result.frames.push_back(std::move(frame));
     };
 
     updateAccelerations(0.0);
     double lastOutputInterval = 0.0;
-    if (outputIntervals != 0)
+    const bool outputHistory = fields.any() && (outputFrequency ? *outputFrequency > 0 : outputIntervals > 0);
+    if (outputHistory)
         recordFrame();
     for (std::size_t stepNumber = 1; result.time < step.duration; ++stepNumber) {
         const double nextTime = std::min(static_cast<double>(stepNumber) * increment, step.duration);
@@ -178,9 +197,10 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
                 throw std::overflow_error("Non-finite displacement or velocity in explicit dynamics");
         }
         result.time = nextTime;
-        if (outputIntervals != 0) {
+        if (outputHistory) {
             const double completedInterval = std::floor((result.time / step.duration) * static_cast<double>(outputIntervals));
-            if (completedInterval > lastOutputInterval || result.time == step.duration) {
+            const bool scheduled = outputFrequency ? stepNumber % *outputFrequency == 0 : completedInterval > lastOutputInterval;
+            if (scheduled || result.time == step.duration) {
                 recordFrame();
                 lastOutputInterval = completedInterval;
             }
@@ -191,15 +211,12 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
         const double velocity = result.velocities[dof];
         result.kineticEnergy += (0.5 * problem.lumpedMass[dof] * velocity) * velocity;
         result.strainEnergy += (0.5 * result.displacements[dof]) * internalForces[dof];
-        if (problem.prescribedDisplacements[dof]) {
-            result.reactions[dof] = internalForces[dof] - appliedForces[dof];
-            if (!std::isfinite(result.reactions[dof]))
-                throw std::overflow_error("Non-finite reaction in explicit dynamics");
-        }
     }
     if (!std::isfinite(result.kineticEnergy) || !std::isfinite(result.strainEnergy))
         throw std::overflow_error("Non-finite energy in explicit dynamics");
-    if (outputIntervals == 0)
+    if (fields.reaction)
+        result.reactions = outputHistory ? result.frames.back().reactions : reactions();
+    if (outputIntervals == 0 && !outputFrequency)
         recordMaterialState();
     return result;
 }

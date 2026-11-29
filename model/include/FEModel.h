@@ -4,6 +4,7 @@
 #include "LoadData.h"
 #include "MaterialData.h"
 #include "MeshData.h"
+#include "OutputRequest.h"
 
 #include <map>
 #include <optional>
@@ -11,11 +12,25 @@
 #include <unordered_map>
 #include <vector>
 
-enum class AnalysisType { Static, ExplicitDynamics };
+enum class AnalysisType { Static, ExplicitDynamics, Frequency };
 
 struct ExplicitDynamicsStep {
     double duration = 0.0;
     std::optional<double> timeIncrement;
+};
+
+struct AnalysisStep {
+    std::string name;
+    AnalysisType type = AnalysisType::Static;
+    bool perturbation = false;
+    double duration = 1.0;
+    std::optional<double> initialIncrement;
+    std::optional<double> minimumIncrement;
+    std::optional<double> maximumIncrement;
+    std::optional<ExplicitDynamicsStep> explicitDynamics;
+    std::vector<NodalLoad> loads;
+    std::vector<NodalBoundary> boundaries;
+    OutputRequest output;
 };
 
 /**
@@ -36,4 +51,5 @@ struct FEModel {
     AnalysisType analysisType = AnalysisType::Static;
     std::optional<ExplicitDynamicsStep> explicitDynamicsStep;
     std::unordered_map<std::string, SmoothStepAmplitude> smoothStepAmplitudes;
+    std::vector<AnalysisStep> steps;
 };
