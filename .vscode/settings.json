@@ -12,5 +12,5 @@
   "C_Cpp.formatting": "clangFormat",  // 指定格式化引擎
   "C_Cpp.clang_format_style": "file",  // 从.clang-format读取样式
 
-  "markdown.extension.toc.levels": "2..2",  // 生成目录的标题级别
+  "markdown.extension.toc.levels": "2..3",  // 生成目录的标题级别
 }
