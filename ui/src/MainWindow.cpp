@@ -104,13 +104,13 @@ void MainWindow::setupCentral() {
 void MainWindow::setupStepSelector() {
     stepPanel_ = new QFrame(viewport_);
     stepPanel_->setObjectName(QStringLiteral("StepPanel"));
-    stepPanel_->setStyleSheet(QStringLiteral(
-        "#StepPanel { background: #f5fafa; border: 1px solid #d8e6e9; border-radius: 11px; }"
-        "QLabel { color: #5a737e; }"
-        "QComboBox { color: #3b606c; border: 1px solid #d8e6e9; border-radius: 7px; background: white;"
-        "padding: 4px 6px; }"
-        "QComboBox:disabled { color: #8a9da4; background: #f5fafa; }"
-        "QComboBox QAbstractItemView { color: #436775; background: #f7fbfb; selection-background-color: #dbecee; }"));
+    stepPanel_->setStyleSheet(
+        QStringLiteral("#StepPanel { background: #f5fafa; border: 1px solid #d8e6e9; border-radius: 11px; }"
+                       "QLabel { color: #5a737e; }"
+                       "QComboBox { color: #3b606c; border: 1px solid #d8e6e9; border-radius: 7px; background: white;"
+                       "padding: 4px 6px; }"
+                       "QComboBox:disabled { color: #8a9da4; background: #f5fafa; }"
+                       "QComboBox QAbstractItemView { color: #436775; background: #f7fbfb; selection-background-color: #dbecee; }"));
     auto *layout = new QHBoxLayout(stepPanel_);
     layout->setContentsMargins(10, 5, 6, 5);
     auto *label = new QLabel(tr("分析步"), stepPanel_);
@@ -313,13 +313,12 @@ void MainWindow::setupToolPalettes() {
     showLoadsAction_->setCheckable(true);
     connect(showLoadsAction_, &QAction::triggered, this, &MainWindow::cycleLoadDisplay);
     showBoundariesAction_->setToolTip(tr("位移约束六边形 · 淡灰蓝色为自由，深蓝色为约束\n"
-                                        "右侧从上到下为平动 U1、U2、U3\n"
-                                        "左侧从上到下为转动 R1、R2、R3\n"
-                                        "灰蓝细线连接运动耦合的参考点和端面节点"));
+                                         "右侧从上到下为平动 U1、U2、U3\n"
+                                         "左侧从上到下为转动 R1、R2、R3\n"
+                                         "灰蓝细线连接运动耦合的参考点和端面节点"));
     showBoundariesAction_->setCheckable(true);
-    connect(showBoundariesAction_, &QAction::toggled, this, [this](bool visible) {
-        viewport_->setConditionVisibility(loadDisplayMode_, visible);
-    });
+    connect(showBoundariesAction_, &QAction::toggled, this,
+            [this](bool visible) { viewport_->setConditionVisibility(loadDisplayMode_, visible); });
     edgeWaveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/mesh-wave.svg")), tr("网格波浪效果"), this);
     edgeWaveAction_->setToolTip(tr("开关网格边线的波浪效果"));
     edgeWaveAction_->setCheckable(true);
@@ -419,7 +418,7 @@ void MainWindow::cycleLoadDisplay() {
     }
     showLoadsAction_->setChecked(loadDisplayMode_ != LoadDisplayMode::Hidden);
     const auto icon = loadDisplayMode_ == LoadDisplayMode::Values ? QStringLiteral(":/icons/show-load-values.svg")
-                                                                 : QStringLiteral(":/icons/show-loads.svg");
+                                                                  : QStringLiteral(":/icons/show-loads.svg");
     showLoadsAction_->setIcon(loadUiIcon(icon));
     viewport_->setConditionVisibility(loadDisplayMode_, showBoundariesAction_->isChecked());
 }
@@ -452,8 +451,8 @@ void MainWindow::showElementInfo(MeshId elementId) {
     if (!legacyFrames_.empty()) {
         QString error;
         const auto paths = ElasticResultPaths::forDisplacement(legacyResultPath_);
-        legacyPoints = ElasticResultIO::loadIntegrationPoints(paths, *it, legacyFrames_, frameSlider_->value(),
-                                                               displacementFingerprint_, error);
+        legacyPoints =
+            ElasticResultIO::loadIntegrationPoints(paths, *it, legacyFrames_, frameSlider_->value(), displacementFingerprint_, error);
         if (legacyPoints.empty()) {
             appendLog(error);
             return;
@@ -501,8 +500,8 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
                 if (!symbols.prescribed[dof])
                     continue;
                 const auto label = dof < NodalBoundary::translationDofCount
-                    ? tr("U%1").arg(dof + 1)
-                    : tr("R%1").arg(dof - NodalBoundary::translationDofCount + 1);
+                                       ? tr("U%1").arg(dof + 1)
+                                       : tr("R%1").arg(dof - NodalBoundary::translationDofCount + 1);
                 values.append(tr("%1 = %2").arg(label).arg(*symbols.prescribed[dof], 0, 'g', 8));
             }
         }
@@ -517,8 +516,10 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
     const auto &couplings = currentModel_.kinematicCouplings;
     if (std::any_of(couplings.begin(), couplings.end(), [nodeId](const auto &coupling) { return coupling.referenceNode == nodeId; })) {
         const auto formatVector = [point](const linalg::VectorX &vector) {
-            return QStringLiteral("[%1, %2, %3]").arg(vector[3 * point], 0, 'g', 8)
-                .arg(vector[3 * point + 1], 0, 'g', 8).arg(vector[3 * point + 2], 0, 'g', 8);
+            return QStringLiteral("[%1, %2, %3]")
+                .arg(vector[3 * point], 0, 'g', 8)
+                .arg(vector[3 * point + 1], 0, 'g', 8)
+                .arg(vector[3 * point + 2], 0, 'g', 8);
         };
         if (step->fields.rotation)
             appendLog(tr("参考点转角 UR %1").arg(formatVector(frame->nodal.rotations)));
@@ -624,7 +625,8 @@ void MainWindow::updateResultDisplay() {
     const auto array = componentCombo_->currentData().toByteArray();
     const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
     const auto title = (legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle).toUtf8();
-    if (!viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(currentModel_.analysisType))) {
+    if (!viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(),
+                               analysisKeyword(currentModel_.analysisType))) {
         viewport_->clearContour();
         viewResultsAction_->setChecked(false);
         appendLog(tr("无法显示结果数组 %1").arg(QString::fromLatin1(array)));
@@ -927,9 +929,10 @@ void MainWindow::onSolve() {
     auto matrixStorage = linalg::MatrixStorage::Sparse;
     auto sparseMethod = linalg::SparseSolverMethod::EigenCholesky;
     const bool nonlinearStatic = currentModel_.analysisType == AnalysisType::Static &&
-        std::any_of(currentModel_.materials.begin(), currentModel_.materials.end(),
-                    [](const MaterialData &material) { return material.plasticity.has_value(); });
-    if (nonlinearStatic) selectedMethod = tr("增量非线性静力 · Newton · 约化法");
+                                 std::any_of(currentModel_.materials.begin(), currentModel_.materials.end(),
+                                             [](const MaterialData &material) { return material.plasticity.has_value(); });
+    if (nonlinearStatic)
+        selectedMethod = tr("增量非线性静力 · Newton · 约化法");
     if (currentModel_.analysisType == AnalysisType::Static) {
         QDialog methodDialog(this);  // 局部对话框
         methodDialog.setWindowTitle(nonlinearStatic ? tr("非线性静力求解") : tr("线性静力求解"));
@@ -988,10 +991,13 @@ void MainWindow::onSolve() {
     updateActionStates();
     appendLog(tr("正在求解(%1)...").arg(selectedMethod));
 
+    // 实例化监视器
     auto *watcher = new QFutureWatcher<QString>(this);
+    // 登记回调, 当watcher发出finished信号时, 执行回调函数(lambda)
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
-        const auto error = watcher->result();
+        const auto error = watcher->result();  // 取出后台任务返回的字符串
         watcher->deleteLater();
+        // 更新界面和日志
         solving_ = false;
         updateActionStates();
         if (error.isEmpty())
@@ -1000,6 +1006,8 @@ void MainWindow::onSolve() {
             appendLog(error);
     });
 
+    // QtConcurrent::run()创建后台任务,将lambda提交给线程池
+    // setFuture()让监视器跟踪任务
     watcher->setFuture(QtConcurrent::run([model = currentModel_, outputPath = resultFilePath_, inputHash = inputFingerprint_,
                                           constraintMethod, matrixStorage, sparseMethod]() -> QString {
         try {
@@ -1012,4 +1020,6 @@ void MainWindow::onSolve() {
             return QString::fromUtf8(error.what());
         }
     }));
+    // 后台任务结束, watcher发出finished信号
+    // Qt根据登记的回调函数, 执行回调
 }
