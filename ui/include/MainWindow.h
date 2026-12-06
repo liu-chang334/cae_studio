@@ -61,8 +61,12 @@ private:
     bool switchWorkspace(Workspace workspace);
     void updateActionStates();
     bool loadSavedResults();
+    /// @brief 切换分析步时更新结果界面
+    /// @return 是否成功切换
     bool showResultStep();
     bool showResultFrame(int index);
+    /// @brief 获取当前选中的分析步结果
+    /// @return 当前选中的分析步结果
     const StepResult *selectedStep() const;
     const FieldResultFrame *selectedFrame() const;
     void updateResultGroups();
@@ -77,16 +81,24 @@ private:
     QComboBox *modelStepCombo_ = nullptr;
 
     QDialog *resultDialog_ = nullptr;
+    /// @brief 分析步下拉框
     QComboBox *stepCombo_ = nullptr;
+    /// @brief 结果量下拉框
     QComboBox *fieldCombo_ = nullptr;
+    /// @brief 分量下拉框
     QComboBox *componentCombo_ = nullptr;
     QCheckBox *contourCheck_ = nullptr;
     QCheckBox *legendCheck_ = nullptr;
+    /// @brief 帧控制区域
     QWidget *frameControls_ = nullptr;
+    /// @brief 帧滑块
     QSlider *frameSlider_ = nullptr;
+    /// @brief 帧号输入框
     QSpinBox *frameNumber_ = nullptr;
+    /// @brief 总帧数标签
     QLabel *frameCountLabel_ = nullptr;
     QLabel *frameTimeLabel_ = nullptr;
+    /// @brief 结果界面播放按钮
     QToolButton *playFramesButton_ = nullptr;
     QTimer *frameTimer_ = nullptr;
 

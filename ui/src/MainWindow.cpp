@@ -815,7 +815,7 @@ bool MainWindow::loadSavedResults() {
 }
 
 const StepResult *MainWindow::selectedStep() const {
-    const int index = stepCombo_->currentIndex();
+    const int index = stepCombo_->currentIndex();  // 当前分析步下拉框选中的索引
     return index >= 0 && static_cast<std::size_t>(index) < resultSteps_.size() ? &resultSteps_[index] : nullptr;
 }
 
@@ -826,39 +826,40 @@ const FieldResultFrame *MainWindow::selectedFrame() const {
 }
 
 bool MainWindow::showResultStep() {
-    const auto *step = selectedStep();
+    const auto *step = selectedStep();  // 获取当前选中的分析步结果
     if (!step)
         return false;
-    playFramesButton_->setChecked(false);
-    const auto frameCount = static_cast<int>(step->frames.size());
-    {
-        const QSignalBlocker sliderBlock(frameSlider_);
-        const QSignalBlocker numberBlock(frameNumber_);
-        frameSlider_->setRange(0, std::max(0, frameCount - 1));
-        frameSlider_->setValue(frameSlider_->maximum());
-        frameNumber_->setRange(1, std::max(1, frameCount));
-    }
-    frameCountLabel_->setText(tr("/ %1 帧").arg(frameCount));
-    frameControls_->setVisible(frameCount > 1);
+    playFramesButton_->setChecked(false);  // 取消播放按钮选中状态
 
-    // 先清除旧步的分量选择，确保切换时不会用旧字段绘制新帧。
-    const auto previousGroup = fieldCombo_->currentData().toString();
-    const auto previousComponent = componentCombo_->currentData().toByteArray();
+    const auto frameCount = static_cast<int>(step->frames.size());  // 当前分析步的帧数
     {
-        const QSignalBlocker block(componentCombo_);
-        componentCombo_->setCurrentIndex(-1);
-    }
-    const bool success = showResultFrame(frameCount - 1);
-    updateResultGroups();
-    const int group = fieldCombo_->findData(previousGroup);
+        const QSignalBlocker sliderBlock(frameSlider_);  // 屏蔽滑块信号
+        const QSignalBlocker numberBlock(frameNumber_);  // 屏蔽帧号输入框信号
+        frameSlider_->setRange(0, std::max(0, frameCount - 1));  // 设置滑块范围
+        frameSlider_->setValue(frameSlider_->maximum());  // 将滑块移至最大值
+        frameNumber_->setRange(1, std::max(1, frameCount));  // 设置帧号输入框范围
+    }  // 信号屏蔽器局部生效
+    frameCountLabel_->setText(tr("/ %1 帧").arg(frameCount));  // 更新总帧数标签
+    frameControls_->setVisible(frameCount > 1);  // 2帧以上时显示帧滑块和输入框
+
+    const auto previousGroup = fieldCombo_->currentData().toString();  // 取出结果量下拉框当前选择的数据
+    const auto previousComponent = componentCombo_->currentData().toByteArray();  // 取出分量下拉框当前选择的数据
+    {
+        const QSignalBlocker block(componentCombo_);  // 屏蔽分量下拉框信号
+        componentCombo_->setCurrentIndex(-1);  // 清除分量下拉框选择
+    }  // 信号屏蔽器局部生效
+
+    const bool success = showResultFrame(frameCount - 1);  // 载入最后一帧
+    updateResultGroups();  // 重建结果量和分量列表
+    const int group = fieldCombo_->findData(previousGroup);  // 在新列表中查找旧标识
     if (group >= 0)
-        fieldCombo_->setCurrentIndex(group);
+        fieldCombo_->setCurrentIndex(group);  // 恢复至旧结果量
     const int component = componentCombo_->findData(previousComponent);
     if (component >= 0)
-        componentCombo_->setCurrentIndex(component);
+        componentCombo_->setCurrentIndex(component);  // 恢复至旧分量
     if (success && workspace_ == Workspace::Postprocess) {
-        syncModelStepToResult();
-        refreshConditionSymbols();
+        syncModelStepToResult();  // 同步结果分析步下拉框,确保与模型分析步一致
+        refreshConditionSymbols();  // 刷新荷载和边界条件符号, 更新视口
     }
     return success;
 }
