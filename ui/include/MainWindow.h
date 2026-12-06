@@ -37,7 +37,7 @@ protected:
 private slots:
     void onOpenFile();  // 打开模型文件
     void onSolve();  // 求解
-    void showResultOptions();
+    void showResultOptions();  // 查看结果
     void updateResultDisplay();
 
 private:

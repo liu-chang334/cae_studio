@@ -549,7 +549,7 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
 bool MainWindow::switchWorkspace(Workspace workspace) {
     const bool changed = workspace_ != workspace;
     if (workspace == Workspace::Postprocess) {
-        if (meshOnlyPreview_ || solving_ || !loadSavedResults())
+        if (meshOnlyPreview_ || solving_ || !loadSavedResults())  // 加载已保存的结果
             return false;
     } else {
         playFramesButton_->setChecked(false);
@@ -591,7 +591,7 @@ void MainWindow::updateActionStates() {
 }
 
 void MainWindow::showResultOptions() {
-    if (!switchWorkspace(Workspace::Postprocess)) {
+    if (!switchWorkspace(Workspace::Postprocess)) {  // 切换到后处理工作区
         updateActionStates();
         return;
     }
@@ -993,7 +993,7 @@ void MainWindow::onSolve() {
 
     // 实例化监视器
     auto *watcher = new QFutureWatcher<QString>(this);
-    // 登记回调, 当watcher发出finished信号时, 执行回调函数(lambda)
+    // 登记回调,当watcher发出finished信号时,执行回调函数(lambda)
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
         const auto error = watcher->result();  // 取出后台任务返回的字符串
         watcher->deleteLater();
@@ -1020,6 +1020,6 @@ void MainWindow::onSolve() {
             return QString::fromUtf8(error.what());
         }
     }));
-    // 后台任务结束, watcher发出finished信号
-    // Qt根据登记的回调函数, 执行回调
+    // 等后台lambda返回后,watcher发出finished信号
+    // Qt在界面线程执行完成回调
 }

@@ -1,8 +1,14 @@
 # CAEStudio 项目结构
-- [1. 后台求解-\>结果持久化(时序图)](#1-后台求解-结果持久化时序图)
-  - [1.1. Qt创建后台任务](#11-qt创建后台任务)
+- [1. 后台求解-\>结果持久化](#1-后台求解-结果持久化)
+  - [1.1. 时序图](#11-时序图)
+  - [1.2. 创建后台任务核心代码](#12-创建后台任务核心代码)
+- [2. 结果反序列化-\>显示云图](#2-结果反序列化-显示云图)
+  - [2.1. 时序图](#21-时序图)
+  - [2.2. 结果反序列化核心代码](#22-结果反序列化核心代码)
 
-## 1. 后台求解->结果持久化(时序图)
+## 1. 后台求解->结果持久化
+### 1.1. 时序图
+
 ```mermaid
 ---
 config:
@@ -15,18 +21,22 @@ sequenceDiagram
     participant W as 后台任务
     participant S as 求解
     participant IO as 结果持久化
-    U->>UI: 点击求解<br/>MainWindow::onSolve()
-    UI-)W: 启动后台任务<br/>QtConcurrent::run()
-    W->>S: 分步求解<br/>solveSteps(model, ...)
-    S-->>W: 返回分析步结果steps
-    W->>IO: save(outputPath, model.mesh, steps, inputHash, error)
+    U->>UI: 求解<br/>调MainWindow::onSolve()
+    UI-)W: 后台任务<br/>调QtConcurrent::run()
+    W->>S: 调solveSteps(model, ...)
+    S-->>W: 返回结果steps
+    W->>IO: 调StepResultIO::save(outputPath,...)
+    IO-->>W: 保存成功返回true
+    W--)UI: 后台任务结束,通知界面
 ```
-### 1.1. Qt创建后台任务
-登记回调->创建后台任务->跟踪回调:
+
+### 1.2. 创建后台任务核心代码
+
+登记完成回调 → 提交后台任务 → 监视任务状态:
 ```cpp
     // 实例化监视器
     auto *watcher = new QFutureWatcher<QString>(this);
-    // 登记回调, 当watcher发出finished信号时, 执行回调函数(lambda)
+    // 登记回调,当watcher发出finished信号时,执行回调函数(lambda)
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
         const auto error = watcher->result();  // 取出后台任务返回的字符串
         watcher->deleteLater();
@@ -53,6 +63,129 @@ sequenceDiagram
             return QString::fromUtf8(error.what());
         }
     }));
-    // 后台任务结束, watcher发出finished信号
-    // Qt根据登记的回调函数, 执行回调
+    // 等后台lambda返回后,watcher发出finished信号
+    // Qt在界面线程执行完成回调
+```
+
+## 2. 结果反序列化->显示云图
+### 2.1. 时序图
+
+```mermaid
+sequenceDiagram
+    actor U as user
+    participant UI as UI界面<br/>mainWindow
+    participant IO as 结果文件读写<br/>StepResultIO
+    participant B as 结果网格更新<br/>vtkBuilder
+    participant V as 网格视口<br/>MeshViewport
+    U->>UI: 查看结果<br/>MainWindow::showResultOptions()
+    UI->>UI: 切换到后处理工作区<br/>switchWorkspace(Workspace::Postprocess)
+    UI->>UI: 加载已保存的结果<br/>loadSavedResults()
+    UI->>IO: 读取并反序列化结果<br/>StepResultIO::load(resultFilePath_, ...)
+    IO-->>UI: 返回各分析步结果,存入 resultSteps_
+    UI->>UI: 准备显示所选分析步<br/>showResultStep()
+    UI->>UI: 更新当前结果帧<br/>showResultFrame(frameCount - 1)
+    UI->>B: 将当前帧的各类结果写入结果网格
+    UI->>V: 把结果网格交给视口<br/>setMesh(resultGrid_, false, false)
+    UI->>UI: 读取当前选中的结果分量<br/>updateResultDisplay()
+    UI->>V: 显示所选分量的云图<br/>setContour(...)
+```
+
+### 2.2. 结果反序列化核心代码
+
+```cpp
+std::vector<StepResult> StepResultIO::load(const QString &path, ...) {
+    QFile file(path);  // 创建文件对象, 关联路径
+    QDataStream in(&file); // 创建二进制数据流对象
+    quint64 nodes{}, elements{}; // 节点总数,单元总数
+    quint32 count{}; // 分析步总数
+    in >> nodes >> elements >> count; // 依次读取节点总数,单元总数,分析步总数
+    
+    /// 定义lambda: 读取指定数量的double值,并写入指定数组
+    const auto components = [&in](double *values, std::size_t size, bool allowNaN) {
+        for (std::size_t i = 0; i < size && in.status() == QDataStream::Ok; ++i) 
+            in >> values[i];
+    };
+
+    std::vector<StepResult> results;  // 创建结果空数组
+    for (quint32 stepIndex = 0; stepIndex < count; ++stepIndex) { // 遍历每个分析步
+        quint16 nameSize{};
+        in >> nameSize;  // 分析步名称字节长度
+        auto name = file.read(nameSize); // 分析步名称
+        quint8 flags{}; // 分析步字段位掩码
+        quint32 frames{}; // 分析步帧数
+        in >> flags >> frames; 
+
+        auto &step = results.emplace_back(); // 新建分析步容器,添加到尾部
+        step.name = name.toStdString();  // 写入分析步名称
+        step.fields = decode(flags);  // 字段位解码
+        const auto &fields = step.fields;
+
+        const quint64 vectorSize = nodes * 3; // 位移,反力相关各物理量的分量数
+        const quint64 materialComponents = 6 * (fields.strain + fields.stress); // 应力,应变相关分量总数
+        const auto nodalFields = fields.displacement + fields.reaction 
+                                + fields.rotation + fields.reactionMoment; // 位移,反力相关物理量启用数量
+        const quint64 minimumFrameBytes = sizeof(double) * (1 + vectorSize * nodalFields + nodes * materialComponents) +
+                                          (fields.material() ? elements * (sizeof(quint16) + 
+                                          materialComponents * sizeof(double)) : 0); // 保存单帧结果所需总字节数
+        if (frames > static_cast<quint64>(file.bytesAvailable()) / minimumFrameBytes)
+            return invalid();
+
+        double previous = -1.0;
+        for (quint32 frameIndex = 0; frameIndex < frames; ++frameIndex) { // 遍历所有帧
+            auto &frame = step.frames.emplace_back();  // 新建帧,添加到尾部
+            in >> frame.nodal.time;  // 读取当前时间
+            previous = frame.nodal.time;
+            if (fields.material()) {  // 如果启用应力应变,初始化相关数组
+                frame.material.time = frame.nodal.time;
+                frame.material.nodes.resize(mesh.nodes.size());
+                frame.material.integrationPoints.resize(mesh.elements.size());
+            }
+            transferFields(
+                frame,  // 当前待填充结果帧
+                fields,  // 当前分析步启用的字段
+                [&](auto &values) {
+                    values.resize(static_cast<std::size_t>(vectorSize));
+                    components(values.data(), values.size(), false);
+                },  // 位移,反力相关物理量
+                components,  // 供内部调用
+                [&](auto &elementPoints) {
+                    quint16 size{};
+                    in >> size; 
+                    elementPoints.resize(size);
+                });  // 积分点向量字段
+        }
+    }
+    return results;
+}
+```
+
+```cpp
+template <typename Frame, typename Vector, typename Components, typename Points>
+void transferFields(Frame &frame, const ResultFields &fields, Vector vector, Components components, Points elementPoints) {
+    if (fields.displacement)
+        vector(frame.nodal.displacements);
+    if (fields.reaction)
+        vector(frame.nodal.reactions);
+    if (fields.rotation)
+        vector(frame.nodal.rotations);
+    if (fields.reactionMoment)
+        vector(frame.nodal.reactionMoments);
+    if (!fields.material())
+        return;
+    for (auto &node : frame.material.nodes) {
+        if (fields.strain)
+            components(node.data(), 6, true);
+        if (fields.stress)
+            components(node.data() + 6, 6, true);
+    }
+    for (auto &element : frame.material.integrationPoints) {
+        elementPoints(element);
+        for (auto &point : element) {
+            if (fields.strain)
+                components(point.strain.data(), 6, false);
+            if (fields.stress)
+                components(point.stress.data(), 6, false);
+        }
+    }
+}
 ```
