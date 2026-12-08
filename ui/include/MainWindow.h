@@ -80,6 +80,7 @@ private:
     QWidget *stepPanel_ = nullptr;
     QComboBox *modelStepCombo_ = nullptr;
 
+    /// @brief 结果界面对话框
     QDialog *resultDialog_ = nullptr;
     /// @brief 分析步下拉框
     QComboBox *stepCombo_ = nullptr;
@@ -87,7 +88,9 @@ private:
     QComboBox *fieldCombo_ = nullptr;
     /// @brief 分量下拉框
     QComboBox *componentCombo_ = nullptr;
+    /// @brief 显示云图复选框
     QCheckBox *contourCheck_ = nullptr;
+    /// @brief 显示图例复选框
     QCheckBox *legendCheck_ = nullptr;
     /// @brief 帧控制区域
     QWidget *frameControls_ = nullptr;
@@ -119,6 +122,7 @@ private:
     QString inputFilePath_;
     QString resultFilePath_;
     QString legacyResultPath_;
+    /// @brief inp文件指纹, 用于识别模型文件是否被修改
     QByteArray inputFingerprint_;
     QByteArray displacementFingerprint_;
     FEModel currentModel_;

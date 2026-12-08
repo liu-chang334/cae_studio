@@ -592,12 +592,13 @@ void MainWindow::updateActionStates() {
 
 void MainWindow::showResultOptions() {
     if (!switchWorkspace(Workspace::Postprocess)) {  // 切换到后处理工作区
-        updateActionStates();
-        return;
+        updateActionStates();  // 根据当前状态重新计算界面操作的可用性
+        return;  // 切换失败, 不显示结果界面
     }
-    contourCheck_->setChecked(true);
-    updateResultDisplay();
-    resultDialog_->adjustSize();
+    contourCheck_->setChecked(true);  // 勾选显示云图复选框
+    updateResultDisplay();  // 更新结果显示
+    resultDialog_->adjustSize();  // 自动调整结果对话框大小
+    // 计算结果对话框的合适位置
     QPoint anchor = analysisPalette_->mapToGlobal(QPoint(analysisPalette_->width() + 14, 0));
     QScreen *screen = QGuiApplication::screenAt(anchor);
     if (!screen)
@@ -608,9 +609,9 @@ void MainWindow::showResultOptions() {
         anchor.setY(std::clamp(anchor.y(), bounds.top(), std::max(bounds.top(), bounds.bottom() - resultDialog_->height() + 1)));
     }
     resultDialog_->move(anchor);
-    resultDialog_->show();
-    resultDialog_->raise();
-    resultDialog_->activateWindow();
+    resultDialog_->show();  // 显示结果对话框
+    resultDialog_->raise();  // 提升结果对话框到最前面
+    resultDialog_->activateWindow();  // 设为当前活动窗口
 }
 
 void MainWindow::updateResultDisplay() {
@@ -737,7 +738,7 @@ void MainWindow::onOpenFile() {
         appendLog(tr("工作目录: %1").arg(workingDirectory_));  // 更新日志
         appendLog(tr("已加载模型: %1").arg(inputFilePath_));  // 更新日志
         if (QFileInfo(existingResult).isFile())
-            appendLog(tr("已有结果文件 %1，进入后处理时读取。").arg(existingResult));
+            appendLog(tr("已有结果文件 %1, 进入后处理时读取").arg(existingResult));
         return;
     }
 }

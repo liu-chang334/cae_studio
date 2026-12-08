@@ -24,8 +24,7 @@ constexpr const char *Version = "# CAEStudio displacement v1";
 constexpr const char *Header = "NodeId,UMagnitude,U1,U2,U3";
 constexpr const char *HistoryVersion = "# CAEStudio displacement v2";
 constexpr const char *HistoryHeader = "Time,NodeId,U1,U2,U3";
-const std::array<const char *, 4> FieldNames = {
-    "DisplacementMagnitude", "DisplacementX", "DisplacementY", "DisplacementZ"};
+const std::array<const char *, 4> FieldNames = {"DisplacementMagnitude", "DisplacementX", "DisplacementY", "DisplacementZ"};
 
 bool writeStaticRow(QTextStream &out, MeshId id, const std::array<double, 4> &values, QString &error) {
     out << static_cast<qint64>(id);
@@ -74,12 +73,12 @@ bool writeResult(const QString &path, const QByteArray &inputHash, const char *v
 
 QByteArray DisplacementResultIO::fingerprint(const QString &path, QString &error) {
     error.clear();
-    QFile file(path);
+    QFile file(path);  // 创建与path关联的文件对象
     if (!file.open(QIODevice::ReadOnly)) {
         error = QStringLiteral("无法读取 %1：%2").arg(path, file.errorString());
         return {};
     }
-    QCryptographicHash hash(QCryptographicHash::Sha256);
+    QCryptographicHash hash(QCryptographicHash::Sha256);  // 创建哈希计算对象,使用SHA-256算法
     if (!hash.addData(&file) || file.error() != QFileDevice::NoError) {
         error = QStringLiteral("计算 %1 的指纹失败：%2").arg(path, file.errorString());
         return {};
@@ -124,7 +123,7 @@ bool DisplacementResultIO::save(const QString &path, vtkUnstructuredGrid *grid, 
 }
 
 bool DisplacementResultIO::save(const QString &path, const MeshData &mesh, const linalg::VectorX &displacements,
-                                 const QByteArray &inputHash, QString &error) {
+                                const QByteArray &inputHash, QString &error) {
     error.clear();
     if (mesh.nodes.empty() || displacements.size() != 3 * mesh.nodes.size() || inputHash.isEmpty()) {
         error = QStringLiteral("位移自由度与网格尺寸不一致或缺少 INP 指纹");
@@ -176,7 +175,8 @@ bool DisplacementResultIO::saveHistory(const QString &path, const MeshData &mesh
     });
 }
 
-DisplacementReadResult DisplacementResultIO::load(const QString &path, vtkUnstructuredGrid *modelGrid, const QByteArray &expectedHash) {
+DisplacementReadResult DisplacementResultIO::load(const QString &path, vtkUnstructuredGrid *modelGrid,
+                                                  const QByteArray &expectedHash) {
     if (!modelGrid || modelGrid->GetNumberOfPoints() == 0)
         return {{}, QStringLiteral("请先加载模型")};
     if (expectedHash.isEmpty())
