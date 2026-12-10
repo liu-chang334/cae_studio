@@ -5,6 +5,7 @@
 - [2. 结果反序列化-\>显示云图](#2-结果反序列化-显示云图)
   - [2.1. 时序图](#21-时序图)
   - [2.2. 结果反序列化核心代码](#22-结果反序列化核心代码)
+- [数据组织关系图](#数据组织关系图)
 
 ## 1. 后台求解->结果持久化
 ### 1.1. 时序图
@@ -188,4 +189,25 @@ void transferFields(Frame &frame, const ResultFields &fields, Vector vector, Com
         }
     }
 }
+```
+
+## 数据组织关系图
+
+```mermaid
+classDiagram
+    MeshNode : id
+    MeshNode : coordinates
+    MeshElement : id
+    MeshElement : nodeIds
+    MeshData *-- "0..*" MeshNode : nodes
+    MeshData *-- "0..*" MeshElement : elements
+
+    AnalysisStep *-- "0..*" NodalLoad : loads
+    AnalysisStep *-- "0..*" NodalBoundary : boundaries
+
+    class MaterialData
+    FEModel *-- "1" MeshData : mesh
+    FEModel *-- "0..*" MaterialData : materials
+    FEModel *-- "0..*" AnalysisStep : steps
+
 ```
