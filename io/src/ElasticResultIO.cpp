@@ -29,6 +29,9 @@ bool validPointCount(ElementFormulation formulation, std::size_t count) {
         return count == 8;
     case ElementFormulation::C3D10:
         return count == 4;
+    case ElementFormulation::C3D8R:
+    case ElementFormulation::C3D4:
+        return count == 1;
     default:
         return count != 0;
     }

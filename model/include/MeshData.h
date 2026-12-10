@@ -8,13 +8,15 @@ using MeshId = std::int64_t;  // 源网格或源节点id
 enum class CellTopology {
     Unknown,
     HEXAHEDRON,  // 六面体
-    QUADRATIC_TETRAHEDRON  // 二次四面体
+    QUADRATIC_TETRAHEDRON,  // 二次四面体
+    TETRAHEDRON  // 线性四面体
 };
 enum class ElementFormulation {
     Unspecified,
     C3D8,  // C3D8全积分单元
     C3D8R,  // C3D8R减缩积分单元
-    C3D10  // C3D10全积分单元
+    C3D10,  // C3D10全积分单元
+    C3D4  // C3D4常应变单元
 };
 
 /**

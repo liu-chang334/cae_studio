@@ -73,6 +73,7 @@ add_executable(CAEStudio
   io/src/StepResultIO.cpp
 
   solver/elements/src/C3D8Element.cpp # C3D8单元几何计算实现
+  solver/elements/src/C3D4Element.cpp
   solver/elements/src/C3D10Element.cpp
   solver/materials/src/LinearElastic.cpp # 线性弹性材料实现
   solver/materials/src/MisesPlasticity.cpp

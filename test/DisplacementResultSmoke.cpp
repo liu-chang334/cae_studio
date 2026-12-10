@@ -1,6 +1,8 @@
 #include "AbaqusInpReader.h"
 #include "AnalysisProblemBuilder.h"
 #include "C3D10Element.h"
+#include "C3D4Element.h"
+#include "C3D8Element.h"
 #include "DisplacementResultIO.h"
 #include "ElasticResultIO.h"
 #include "FEModel.h"
@@ -283,6 +285,189 @@ void checkNodalResults() {
     points.close();
     expect(ElasticResultIO::loadNodal(paths, model.mesh, history.frames, historyHash, error).empty(),
            "An incomplete integration-point CSV was accepted");
+}
+
+void checkC3D8RAndC3D4() {
+    QTemporaryDir directory;
+    expect(directory.isValid(), "Could not create C3D8R/C3D4 test directory");
+    QFile input(directory.filePath(QStringLiteral("solids.inp")));
+    expect(input.open(QIODevice::WriteOnly), "Could not create C3D8R/C3D4 input");
+    const QByteArray deck = R"inp(*Node
+1, 0, 0, 0
+2, 1, 0, 0
+3, 1, 1, 0
+4, 0, 1, 0
+5, 0, 0, 1
+6, 1, 0, 1
+7, 1, 1, 1
+8, 0, 1, 1
+9, 2, 0, 0
+10, 3, 0, 0
+11, 2, 1, 0
+12, 2, 0, 1
+*Element, type=C3D8R, elset=Brick
+41, 1, 2, 3, 4, 5, 6, 7, 8
+*Element, type=c3d4, elset=Tetra
+42, 9, 10, 11, 12
+*Nset, nset=All
+1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12
+*Nset, nset=Base
+1, 2, 3, 4, 9, 10, 11
+*Nset, nset=Top
+5, 6, 7, 8
+*Material, name=Solid
+*Elastic
+1000, 0.25
+*Density
+6
+*Solid Section, elset=Brick, material=Solid
+*Solid Section, elset=Tetra, material=Solid
+*Boundary
+All, 1, 2
+Base, 3, 3
+*Step, name=Compression
+*Static
+*Cload
+Top, 3, -3
+12, 3, -2
+*Output, field
+*Node Output
+U, RF
+*Element Output
+S, E
+*End Step
+)inp";
+    expect(input.write(deck) == deck.size(), "Could not write C3D8R/C3D4 input");
+    input.close();
+    const auto read = AbaqusInpReader{}.read(input.fileName().toStdWString());
+    if (!read.success())
+        throw std::runtime_error("C3D8R/C3D4 import failed: " + read.error);
+    const auto &model = read.model;
+    const auto &mesh = model.mesh;
+    expect(mesh.elements.size() == 2 && mesh.elements[0].formulation == ElementFormulation::C3D8R &&
+               mesh.elements[1].formulation == ElementFormulation::C3D4,
+           "Input did not preserve both element formulations");
+
+    const auto near = [](double value, double expected) { return std::abs(value - expected) < 1e-9; };
+    const AnalysisProblemBuilder builder(model);
+    const auto &brick = dynamic_cast<const C3D8Element &>(builder.element(1));
+    const auto &tetra = dynamic_cast<const C3D4Element &>(builder.element(2));
+    expect(near(brick.volume(), 1.0) && near(tetra.volume(), 1.0 / 6.0), "Incorrect brick or tetrahedron volume");
+
+    const auto results = solveSteps(model, LinearStaticConstraintMethod::Reduction);
+    const auto &frame = results.at(0).frames.back();
+    for (const MeshId nodeId : {5, 6, 7, 8, 12})
+        expect(near(frame.nodal.displacements.at(builder.globalDofIndex(nodeId, 3)), -0.01), "Incorrect constant-strain displacement");
+    for (const auto &points : frame.material.integrationPoints)
+        expect(points.size() == 1 && near(points[0].strain[2], -0.01) && near(points[0].stress[2], -12.0),
+               "Incorrect one-point strain or stress");
+    for (const auto &node : frame.material.nodes)
+        expect(near(node[2], -0.01) && near(node[8], -12.0), "Incorrect constant nodal strain or stress");
+
+    const auto grid = vtkBuilder{}.build(mesh);
+    expect(grid.success() && grid.grid->GetCellType(0) == VTK_HEXAHEDRON && grid.grid->GetCellType(1) == VTK_TETRA &&
+               vtkBuilder::setNodalFields(grid.grid, frame.material.nodes, results[0].fields),
+           "New element results could not populate the VTK grid");
+    QString error;
+    const auto fingerprint = DisplacementResultIO::fingerprint(input.fileName(), error);
+    const auto csv = ElasticResultPaths::forDisplacement(directory.filePath(QStringLiteral("solids.displacement.csv")));
+    expect(ElasticResultIO::save(csv, mesh, {frame.material}, fingerprint, error), "Could not save one-point CSV results");
+    for (const auto &element : mesh.elements)
+        expect(ElasticResultIO::loadIntegrationPoints(csv, element, {frame.nodal}, 0, fingerprint, error).size() == 1,
+               "One-point CSV results did not round-trip");
+
+    auto nonlinear = model;
+    nonlinear.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
+    const auto plastic = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
+    for (const MeshId nodeId : {7, 12})
+        expect(plastic[0].frames.back().nodal.displacements.at(builder.globalDofIndex(nodeId, 3)) < -0.01,
+               "New element did not capture yielding");
+
+    auto dynamics = model;
+    dynamics.analysisType = dynamics.steps[0].type = AnalysisType::ExplicitDynamics;
+    dynamics.steps[0].explicitDynamics = ExplicitDynamicsStep{0.001, 0.0001};
+    const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
+    for (std::size_t dof = 0; dof < mass.size(); ++dof)
+        expect(near(mass[dof], dof < 24 ? 0.75 : 0.25), "Incorrect brick or tetrahedron lumped mass");
+    const auto dynamicResults = solveSteps(dynamics, LinearStaticConstraintMethod::Reduction);
+    const auto &last = dynamicResults[0].frames.back();
+    expect(near(last.nodal.time, 0.001), "New element explicit step did not reach its end time");
+    for (const MeshId nodeId : {7, 12})
+        expect(last.nodal.displacements.at(builder.globalDofIndex(nodeId, 3)) < 0.0, "New element did not advance in dynamics");
+
+    // 单位立方体的 rs 模态在一个材料点没有应变，应由沙漏刚度提供恢复力。
+    linalg::VectorX hourglass(brick.dofCount());
+    for (std::size_t node = 0; node < brick.nodeCount(); ++node) {
+        const auto &[x, y, z] = brick.nodes()[node].coordinates;
+        hourglass[3 * node + 2] = (2 * x - 1) * (2 * y - 1);
+    }
+    auto state = brick.createState();
+    brick.updateTrialState(hourglass, 0.0, state);
+    expect(near(state.trial.front().fields.strain[2], 0.0), "Hourglass mode leaked into the material strain");
+    state.commit();
+    brick.updateTrialState(linalg::VectorX(brick.dofCount()), 0.0, state);
+    state.revert();
+    linalg::VectorX force;
+    linalg::MatrixX tangent(0, 0);
+    brick.computeTrialResponse(state, force, tangent);
+    const auto stiffness = brick.computeElasticStiffness();
+    expect(std::inner_product(hourglass.begin(), hourglass.end(), force.begin(), 0.0) > 0.0,
+           "C3D8R hourglass mode has zero energy after reverting");
+    for (std::size_t row = 0; row < force.size(); ++row) {
+        double expectedForce = 0.0;
+        for (std::size_t col = 0; col < force.size(); ++col) {
+            expect(near(tangent(row, col), stiffness(row, col)), "C3D8R tangent omitted hourglass stiffness");
+            expectedForce += stiffness(row, col) * hourglass[col];
+        }
+        expect(near(force[row], expectedForce), "C3D8R hourglass force is inconsistent with its tangent");
+    }
+
+    auto distorted = model;
+    for (auto &node : distorted.mesh.nodes) {
+        auto &[x, y, z] = node.coordinates;
+        z *= 1.0 + 0.4 * x * y;
+        if (node.id >= 9)
+            x += 0.2 * z;
+    }
+    const AnalysisProblemBuilder distortedBuilder(distorted);
+    const auto &distortedBrick = dynamic_cast<const C3D8Element &>(distortedBuilder.element(1));
+    expect(near(distortedBrick.volume(), 1.1), "C3D8R did not integrate the distorted volume");
+    linalg::VectorX warpedDisplacement(distortedBrick.dofCount());
+    warpedDisplacement[3 * 4] = 1.0;  // u_x = N_5
+    auto warpedState = distortedBrick.createState();
+    distortedBrick.updateTrialState(warpedDisplacement, 0.0, warpedState, true);
+    expect(near(warpedState.trial.front().fields.strain[0], -(0.25 + 0.4 / 12.0) / 1.1),
+           "C3D8R strain was not averaged over the distorted element");
+    for (const SolidElement3D *element : {&distortedBuilder.element(1), &distortedBuilder.element(2)}) {
+        linalg::VectorX displacement(element->dofCount());
+        for (std::size_t node = 0; node < element->nodeCount(); ++node) {
+            const auto &[x, y, z] = element->nodes()[node].coordinates;
+            displacement[3 * node] = 0.02 * x + 0.03 * y;
+            displacement[3 * node + 1] = -0.01 * z;
+            displacement[3 * node + 2] = 0.04 * x;
+        }
+        auto affine = element->createState();
+        element->updateTrialState(displacement, 0.0, affine);
+        const linalg::Vector<6> strain{0.02, 0, 0, 0.03, 0.04, -0.01};
+        for (std::size_t component = 0; component < strain.size(); ++component)
+            expect(near(affine.trial.front().fields.strain[component], strain[component]), "Element failed affine strain check");
+        for (const auto &amplitude : affine.trialHourglassAmplitudes)
+            for (double component : amplitude)
+                expect(near(component, 0.0), "C3D8R hourglass corrected an affine displacement");
+    }
+    for (const auto &element : mesh.elements) {
+        auto inverted = model;
+        for (auto &node : inverted.mesh.nodes)
+            if (std::find(element.nodeIds.begin(), element.nodeIds.end(), node.id) != element.nodeIds.end())
+                node.coordinates[0] *= -1.0;
+        bool rejected = false;
+        try {
+            const AnalysisProblemBuilder invalid(inverted);
+        } catch (const std::domain_error &) {
+            rejected = true;
+        }
+        expect(rejected, "New solid element accepted inverted geometry");
+    }
 }
 
 void checkC3D10() {
@@ -1006,6 +1191,7 @@ int main(int argc, char **argv) {
     try {
         checkResults();
         checkNodalResults();
+        checkC3D8RAndC3D4();
         checkC3D10();
         checkKinematicCoupling();
         if (argc > 1)

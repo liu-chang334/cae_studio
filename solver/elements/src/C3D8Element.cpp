@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 
@@ -14,11 +15,13 @@ const double gaussCoordinate = 1.0 / std::sqrt(3.0);
 }  // namespace
 
 C3D8Element::C3D8Element(std::vector<MeshNode> nodes, std::shared_ptr<const Material3D> material)
-    : SolidElement3D(std::move(nodes), std::move(material), 8) {
-    if (nodeCount() != 8) {
-        throw std::invalid_argument("C3D8 requires exactly 8 nodes");
-    }
-    // 初始化各积分点的Bbar, 积分因子和单元体积
+    : C3D8Element(std::move(nodes), std::move(material), Integration::Full) {}
+
+C3D8Element::C3D8Element(std::vector<MeshNode> nodes, std::shared_ptr<const Material3D> material, Integration integration)
+    : SolidElement3D(std::move(nodes), std::move(material), integration == Integration::Reduced ? 1 : 8),
+      geometryCache_(integrationPointCount()) {
+    if (nodeCount() != 8)
+        throw std::invalid_argument(std::string(elementName()) + " requires exactly 8 nodes");
     initializeGeometry();
 }
 
@@ -85,36 +88,51 @@ linalg::Matrix<6, 24> C3D8Element::computeVolumetricB(const linalg::Matrix<6, 24
 }
 
 void C3D8Element::initializeGeometry() {
-    constexpr double weight = 1.0;
-    const auto coordinates = nodeCoordinates();
-    volume_ = 0.0;
-    nodalVolumes_.fill(0.0);
+    auto coordinates = nodeCoordinates();
+    const bool reduced = reducedIntegration();
+    if (reduced) {
+        const auto origin = coordinates.front();
+        for (auto &node : coordinates)
+            for (std::size_t axis = 0; axis < origin.size(); ++axis)
+                node[axis] -= origin[axis];
+    }
     linalg::Matrix<6, 24> averageBvol{};
-    // 01. 保存B-Bvol, 累计Bvol的体积积分
-    for (std::size_t gp = 0; gp < geometryCache_.size(); ++gp) {
+    linalg::Matrix<3, 8> integratedGradients{};
+    // 两种单元都用 2×2×2 几何积分计算体积和集中质量；C3D8R 只在一个材料点更新本构。
+    for (std::size_t gp = 0; gp < std::size(nodeSigns); ++gp) {
         const auto &[r, s, t] = nodeSigns[gp];
         const linalg::Vector<3> natural{r * gaussCoordinate, s * gaussCoordinate, t * gaussCoordinate};
         const auto referenceGradients = computeShapeGradientsReference(natural);  // 对自然坐标偏导
         const auto jacobian = computeJacobian(referenceGradients, coordinates);  // 雅可比矩阵
         const double detJ = linalg::determinant_3x3(jacobian);
-        // 02. 检查雅可比矩阵是否退化
         if (!std::isfinite(detJ) || detJ <= 0.0)
-            throw std::domain_error("C3D8 element , Gauss point " + std::to_string(gp + 1) + ": detJ must be finite and positive");
+            throw std::domain_error(std::string(elementName()) + " Gauss point " + std::to_string(gp + 1) +
+                                    ": detJ must be finite and positive");
         const auto globalGradients = computeShapeGradientsGlobal(referenceGradients, jacobian);  // 对物理坐标偏导
+        volume_ += detJ;
+        const auto shape = computeShapeFunctions(natural);
+        for (std::size_t node = 0; node < nodalVolumes_.size(); ++node)
+            nodalVolumes_[node] += shape[node] * detJ;
+        if (reduced) {
+            for (std::size_t axis = 0; axis < integratedGradients.size(); ++axis)
+                for (std::size_t node = 0; node < shape.size(); ++node)
+                    integratedGradients[axis][node] += globalGradients[axis][node] * detJ;
+            continue;
+        }
         const auto B = computeB(globalGradients);  // 组装应变矩阵B
         const auto Bvol = computeVolumetricB(B);  // 组装体积应变矩阵
         auto &point = geometryCache_[gp];
-        point.integrationFactor = detJ * weight;  // 体积积分因子
-        volume_ += point.integrationFactor;  // 单元体积
-        const auto shape = computeShapeFunctions(natural);
-        for (std::size_t node = 0; node < nodalVolumes_.size(); ++node)
-            nodalVolumes_[node] += shape[node] * point.integrationFactor;
+        point.integrationFactor = detJ;
         for (int row = 0; row < 6; ++row) {
             for (int col = 0; col < 24; ++col) {
                 point.Bbar[row][col] = B[row][col] - Bvol[row][col];
                 averageBvol[row][col] += Bvol[row][col] * point.integrationFactor;
             }
         }
+    }
+    if (reduced) {
+        initializeReducedGeometry(integratedGradients, coordinates);
+        return;
     }
     // 03. 体积积分除以单元体积, 得到单元平均体积项
     for (auto &row : averageBvol) {
@@ -126,6 +144,56 @@ void C3D8Element::initializeGeometry() {
         for (int row = 0; row < 6; ++row) {
             for (int col = 0; col < 24; ++col)
                 point.Bbar[row][col] += averageBvol[row][col];
+        }
+    }
+}
+
+void C3D8Element::initializeReducedGeometry(linalg::Matrix<3, 8> gradients, const linalg::Matrix<8, 3> &coordinates) {
+    if (!std::isfinite(volume_) || volume_ <= 0.0)
+        throw std::domain_error("C3D8R requires a finite positive volume");
+    double gradientNormSquared = 0.0;
+    for (auto &axis : gradients) {
+        for (auto &value : axis) {
+            value /= volume_;
+            gradientNormSquared += value * value;
+        }
+    }
+    geometryCache_.front() = {computeB(gradients), volume_};
+
+    const auto &elastic = material_->initialElasticMatrix();
+    const double shearModulus = (elastic[3][3] + elastic[4][4] + elastic[5][5]) / 3.0;
+    // Abaqus/Standard 的总刚度法，默认沙漏刚度因子为 0.005G。
+    hourglassStiffness_ = 0.005 * shearModulus * volume_ * gradientNormSquared;
+    if (!std::isfinite(hourglassStiffness_) || hourglassStiffness_ <= 0.0)
+        throw std::domain_error("C3D8R requires a finite positive hourglass stiffness");
+
+    for (std::size_t node = 0; node < nodeCount(); ++node) {
+        const auto &[r, s, t] = nodeSigns[node];
+        hourglassShapes_[0][node] = s * t;
+        hourglassShapes_[1][node] = r * t;
+        hourglassShapes_[2][node] = r * s;
+        hourglassShapes_[3][node] = r * s * t;
+    }
+    // Flanagan–Belytschko 修正使沙漏模态与常量和线性位移场正交。
+    for (auto &shape : hourglassShapes_) {
+        linalg::Vector<3> projection{};
+        for (std::size_t node = 0; node < shape.size(); ++node)
+            for (std::size_t axis = 0; axis < projection.size(); ++axis)
+                projection[axis] += shape[node] * coordinates[node][axis];
+        for (std::size_t node = 0; node < shape.size(); ++node)
+            for (std::size_t axis = 0; axis < projection.size(); ++axis)
+                shape[node] -= gradients[axis][node] * projection[axis];
+    }
+}
+
+void C3D8Element::addHourglassStiffness(linalg::MatrixX &stiffness) const {
+    for (std::size_t row = 0; row < nodeCount(); ++row) {
+        for (std::size_t col = 0; col < nodeCount(); ++col) {
+            double value = 0.0;
+            for (const auto &shape : hourglassShapes_)
+                value += shape[row] * shape[col];
+            for (std::size_t axis = 0; axis < 3; ++axis)
+                stiffness(3 * row + axis, 3 * col + axis) += hourglassStiffness_ * value;
         }
     }
 }
@@ -145,12 +213,14 @@ linalg::MatrixX C3D8Element::computeElasticStiffness() const {
             }
         }
     }
+    if (reducedIntegration())
+        addHourglassStiffness(ke);
     return ke;
 }
 
 void C3D8Element::computeTrialResponse(const ElementState &state, linalg::VectorX &force, linalg::MatrixX &tangent) const {
     if (state.trial.size() != geometryCache_.size())
-        throw std::invalid_argument("C3D8 nonlinear response requires 8 material points");
+        throw std::invalid_argument(std::string(elementName()) + " has an incorrect material point count");
     force.assign(dofCount(), 0.0);
     tangent = linalg::MatrixX(dofCount(), dofCount());
     for (std::size_t gp = 0; gp < geometryCache_.size(); ++gp) {
@@ -165,12 +235,22 @@ void C3D8Element::computeTrialResponse(const ElementState &state, linalg::Vector
                 tangent(i, j) += stiffness[i][j] * geometry.integrationFactor;
         }
     }
+    if (reducedIntegration()) {
+        addHourglassStiffness(tangent);
+        const auto &amplitudes = state.trialHourglassAmplitudes;
+        if (!amplitudes.empty() && amplitudes.size() != hourglassShapes_.size())
+            throw std::invalid_argument("C3D8R has an incorrect hourglass mode count");
+        for (std::size_t mode = 0; mode < amplitudes.size(); ++mode)
+            for (std::size_t node = 0; node < nodeCount(); ++node)
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    force[3 * node + axis] += hourglassStiffness_ * hourglassShapes_[mode][node] * amplitudes[mode][axis];
+    }
 }
 
 linalg::VectorX C3D8Element::computeLumpedMass() const {
     const auto density = material_->density();
     if (!density || !std::isfinite(*density) || *density <= 0.0)
-        throw std::invalid_argument("C3D8 requires finite positive density for explicit dynamics");
+        throw std::invalid_argument(std::string(elementName()) + " requires finite positive density for explicit dynamics");
 
     linalg::VectorX mass(dofCount());
     for (std::size_t node = 0; node < nodalVolumes_.size(); ++node) {
@@ -185,10 +265,10 @@ void C3D8Element::updateTrialState(const linalg::VectorX &elementDisplacements, 
                                   bool strainOnly) const {
     if (elementDisplacements.size() != dofCount() || state.committed.size() != geometryCache_.size() ||
         state.trial.size() != geometryCache_.size())
-        throw std::invalid_argument("C3D8 requires 24 displacement components and 8 material points");
+        throw std::invalid_argument(std::string(elementName()) + " has an incorrect displacement or material point count");
 
     for (std::size_t gp = 0; gp < geometryCache_.size(); ++gp) {
-        const auto &Bbar = geometryCache_[gp].Bbar;  // TODO: 目前固定取修正Bbar, 未来可扩展为用户可选的标准B或修正Bbar
+        const auto &Bbar = geometryCache_[gp].Bbar;
         linalg::Vector<6> strain{};  // 单积分点应变状态容器
         for (std::size_t row = 0; row < strain.size(); ++row) {
             for (std::size_t col = 0; col < elementDisplacements.size(); ++col)
@@ -198,6 +278,14 @@ void C3D8Element::updateTrialState(const linalg::VectorX &elementDisplacements, 
             state.trial[gp].fields.strain = strain;
         else
             material_->integrate(state.committed[gp], strain, timeIncrement, state.trial[gp]);
+    }
+    if (reducedIntegration()) {
+        auto &amplitudes = state.trialHourglassAmplitudes;
+        amplitudes.assign(hourglassShapes_.size(), linalg::Vector<3>{});
+        for (std::size_t mode = 0; mode < amplitudes.size(); ++mode)
+            for (std::size_t node = 0; node < nodeCount(); ++node)
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    amplitudes[mode][axis] += hourglassShapes_[mode][node] * elementDisplacements[3 * node + axis];
     }
 }
 
@@ -235,6 +323,8 @@ std::array<StressStrainState, 8> C3D8Element::extrapolateToNodes(const std::arra
 
 std::vector<StressStrainState> C3D8Element::extrapolateNodalStates(const std::vector<IntegrationPointState> &points,
                                                                 bool strain, bool stress) const {
+    if (reducedIntegration())
+        return singlePointNodalStates(points, strain, stress);
     std::array<IntegrationPointState, 8> states{};
     if (points.size() != states.size())
         throw std::invalid_argument("C3D8 extrapolation requires 8 integration points");

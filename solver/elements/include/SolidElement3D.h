@@ -4,6 +4,8 @@
 #include "Matrix.h"
 #include "MeshData.h"
 
+#include <algorithm>
+#include <cmath>
 #include <memory>
 #include <stdexcept>
 #include <utility>
@@ -91,6 +93,22 @@ protected:
             B[5][col + 2] = dNdy;
         }
         return B;
+    }
+
+    std::vector<StressStrainState> singlePointNodalStates(const std::vector<IntegrationPointState> &points,
+                                                       bool strain, bool stress) const {
+        if (points.size() != 1)
+            throw std::invalid_argument("Constant-strain extrapolation requires one integration point");
+        StressStrainState value;
+        if (strain)
+            value.strain = points.front().strain;
+        if (stress)
+            value.stress = points.front().stress;
+        const auto finite = [](double component) { return std::isfinite(component); };
+        if (!std::all_of(value.strain.begin(), value.strain.end(), finite) ||
+            !std::all_of(value.stress.begin(), value.stress.end(), finite))
+            throw std::domain_error("Extrapolated result contains a non-finite component");
+        return std::vector<StressStrainState>(nodeCount(), value);
     }
 
     std::vector<MeshNode> nodes_;

@@ -12,7 +12,8 @@ add_executable(NonlinearStaticSmoke
     ../solver/elements/src/C3D8Element.cpp
     ../solver/elements/src/C3D10Element.cpp)
 foreach(target AnalysisModelSmoke ExplicitDynamicsSmoke DisplacementResultSmoke NonlinearStaticSmoke)
-    target_sources(${target} PRIVATE ../solver/analysis/src/StiffnessAssembly.cpp ../solver/analysis/src/KinematicDofs.cpp)
+    target_sources(${target} PRIVATE ../solver/analysis/src/StiffnessAssembly.cpp ../solver/analysis/src/KinematicDofs.cpp
+        ../solver/elements/src/C3D4Element.cpp)
 endforeach()
 target_include_directories(NonlinearStaticSmoke PRIVATE
     ../io/include ../model/include ../solver/analysis/include

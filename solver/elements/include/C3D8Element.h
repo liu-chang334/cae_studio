@@ -6,16 +6,19 @@
 #include <array>
 
 /**
- * @brief C3D8单元类
+ * @brief C3D8 和 C3D8R 八节点线性六面体
  */
 class C3D8Element : public SolidElement3D {
 public:
+    enum class Integration { Full, Reduced };
+
     /**
      * @brief 构造函数
      * @param nodes 节点拓扑列表
      * @param material 材料指针
      */
     C3D8Element(std::vector<MeshNode> nodes, std::shared_ptr<const Material3D> material);
+    C3D8Element(std::vector<MeshNode> nodes, std::shared_ptr<const Material3D> material, Integration integration);
 
     /**
      * @brief 获取单元体积
@@ -112,10 +115,15 @@ private:
     /**
      * @brief 初始化各积分点的Bbar, 积分因子和单元体积
      */
-    void initializeGeometry();  // TODO: 未来可添加入参,控制是否进行Bbar修正
+    void initializeGeometry();
+    void initializeReducedGeometry(linalg::Matrix<3, 8> gradients, const linalg::Matrix<8, 3> &coordinates);
+    void addHourglassStiffness(linalg::MatrixX &stiffness) const;
+    bool reducedIntegration() const { return integrationPointCount() == 1; }
+    const char *elementName() const { return reducedIntegration() ? "C3D8R" : "C3D8"; }
 
-private:
-    std::array<IntegrationPointGeometryCache, 8> geometryCache_{};
+    std::vector<IntegrationPointGeometryCache> geometryCache_;
     std::array<double, 8> nodalVolumes_{};  // 用于计算对各节点集中质量的贡献
+    linalg::Matrix<4, 8> hourglassShapes_{};
+    double hourglassStiffness_ = 0.0;
     double volume_ = 0.0;
 };

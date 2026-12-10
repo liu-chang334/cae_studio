@@ -77,6 +77,10 @@ vtkBuildResult vtkBuilder::build(const MeshData &mesh, const std::vector<Kinemat
             vtkCellType = VTK_HEXAHEDRON;
             expectedNodeCount = 8;
             break;
+        case CellTopology::TETRAHEDRON:
+            vtkCellType = VTK_TETRA;
+            expectedNodeCount = 4;
+            break;
         case CellTopology::QUADRATIC_TETRAHEDRON:
             vtkCellType = VTK_QUADRATIC_TETRA;
             expectedNodeCount = 10;

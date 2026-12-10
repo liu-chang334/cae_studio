@@ -328,6 +328,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     currentElement = {CellTopology::HEXAHEDRON, ElementFormulation::C3D8, 8};
                 else if (type == "C3D8R")
                     currentElement = {CellTopology::HEXAHEDRON, ElementFormulation::C3D8R, 8};
+                else if (type == "C3D4")
+                    currentElement = {CellTopology::TETRAHEDRON, ElementFormulation::C3D4, 4};
                 else if (type == "C3D10")
                     currentElement = {CellTopology::QUADRATIC_TETRAHEDRON, ElementFormulation::C3D10, 10};
                 else {

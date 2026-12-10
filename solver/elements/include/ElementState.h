@@ -31,9 +31,15 @@ struct ElementState {
     explicit ElementState(std::size_t count) : committed(count), trial(count) {}
 
     /// @brief 提交试算状态
-    void commit() noexcept { committed.swap(trial); }
+    void commit() noexcept {
+        committed.swap(trial);
+        committedHourglassAmplitudes.swap(trialHourglassAmplitudes);
+    }
     /// @brief 回滚试算状态
-    void revert() { trial = committed; }
+    void revert() {
+        trial = committed;
+        trialHourglassAmplitudes = committedHourglassAmplitudes;
+    }
 
     /// @brief 已提交状态数组
     /// @details 默认初始化为0
@@ -41,4 +47,8 @@ struct ElementState {
     /// @brief 试算状态数组
     /// @details 默认初始化为0
     std::vector<MaterialPointState> trial;
+
+    // 减缩积分单元的沙漏模态幅值，每个模态按三个位移方向保存。
+    std::vector<linalg::Vector<3>> committedHourglassAmplitudes;
+    std::vector<linalg::Vector<3>> trialHourglassAmplitudes;
 };

@@ -1,5 +1,6 @@
 #include "AnalysisProblemBuilder.h"
 #include "C3D10Element.h"
+#include "C3D4Element.h"
 #include "C3D8Element.h"
 #include "FEModel.h"
 #include "KinematicDofs.h"
@@ -94,6 +95,8 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
             throw std::invalid_argument("Duplicate element ID: " + std::to_string(record.id));
         switch (record.formulation) {
         case ElementFormulation::C3D8:
+        case ElementFormulation::C3D8R:
+        case ElementFormulation::C3D4:
         case ElementFormulation::C3D10: {
             std::vector<MeshNode> nodes;
             nodes.reserve(record.nodeIds.size());
@@ -109,6 +112,11 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
             try {
                 if (record.formulation == ElementFormulation::C3D8)
                     addElement(std::make_unique<C3D8Element>(std::move(nodes), std::move(material)), record.id);
+                else if (record.formulation == ElementFormulation::C3D8R)
+                    addElement(std::make_unique<C3D8Element>(std::move(nodes), std::move(material),
+                                                           C3D8Element::Integration::Reduced), record.id);
+                else if (record.formulation == ElementFormulation::C3D4)
+                    addElement(std::make_unique<C3D4Element>(std::move(nodes), std::move(material)), record.id);
                 else
                     addElement(std::make_unique<C3D10Element>(std::move(nodes), std::move(material)), record.id);
             } catch (const std::domain_error &error) {
@@ -116,8 +124,6 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
             }
             break;
         }
-        case ElementFormulation::C3D8R:
-            throw std::invalid_argument(label + ": C3D8R analysis is not supported");
         case ElementFormulation::Unspecified:
             throw std::invalid_argument(label + " has no element formulation");
         default:
