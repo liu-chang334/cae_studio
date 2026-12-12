@@ -1,5 +1,5 @@
 # 设置最低 CMake 版本
-cmake_minimum_required(VERSION 3.16)
+cmake_minimum_required(VERSION 3.21)
 
 # 设置项目名称和语言
 project(CAEStudio LANGUAGES CXX)
@@ -123,4 +123,58 @@ target_link_libraries(CAEStudio PRIVATE
 # 检查生成平台
 if (MSVC AND CMAKE_GENERATOR_PLATFORM)
   message(STATUS "Generator platform: ${CMAKE_GENERATOR_PLATFORM}")
+endif()
+
+# Windows 程序发布与运行依赖部署
+if(WIN32)
+
+    # Windows 在进入 main 之前通过私有程序集定位 bin 中的 DLL。
+    target_sources(CAEStudio PRIVATE resources/CAEStudio.manifest)
+    set(bin_manifest_header [=[<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <assemblyIdentity type="win32" name="bin" version="1.0.0.0" />
+]=])
+    # 开发目录沿用原有的 DLL 搜索路径，安装时才填入重定向列表。
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:CAEStudio>/bin.manifest"
+        CONTENT "${bin_manifest_header}</assembly>\n")
+
+    install(TARGETS CAEStudio RUNTIME_DEPENDENCY_SET cae_dependencies
+        RUNTIME DESTINATION .
+    )
+    install(RUNTIME_DEPENDENCY_SET cae_dependencies
+        DIRECTORIES "$<TARGET_FILE_DIR:VTK::CommonCore>"
+        PRE_INCLUDE_REGEXES "^vtk"
+        PRE_EXCLUDE_REGEXES ".*"
+        RUNTIME DESTINATION bin
+    )
+
+    # qt.conf 跟随主程序，Qt 动态库与 VTK 动态库放在一起。
+    qt_generate_deploy_script(
+        TARGET CAEStudio
+        OUTPUT_SCRIPT deploy_script
+        CONTENT [[
+            set(QT_DEPLOY_BIN_DIR ".")
+            qt_deploy_runtime_dependencies(
+                EXECUTABLE "$<TARGET_FILE:CAEStudio>"
+                BIN_DIR "bin"
+                GENERATE_QT_CONF
+            )
+        ]]
+    )
+    # 将命令行传入的相对 --prefix 转换为 Qt 需要的绝对路径。
+    install(CODE [[
+        cmake_path(ABSOLUTE_PATH CMAKE_INSTALL_PREFIX NORMALIZE OUTPUT_VARIABLE QT_DEPLOY_PREFIX)
+    ]])
+    install(SCRIPT "${deploy_script}")
+
+    install(CODE "set(bin_manifest [=[${bin_manifest_header}]=])")
+    install(CODE [[
+        set(bin_dir "${QT_DEPLOY_PREFIX}/bin")
+        file(GLOB libraries RELATIVE "${bin_dir}" "${bin_dir}/*.dll")
+        foreach(library IN LISTS libraries)
+            string(APPEND bin_manifest "  <file name=\"${library}\" />\n")
+        endforeach()
+        file(WRITE "${bin_dir}/bin.manifest" "${bin_manifest}</assembly>\n")
+        # Windows 根据 EXE 时间戳缓存程序集信息，更新依赖后需刷新。
+        file(TOUCH_NOCREATE "${QT_DEPLOY_PREFIX}/CAEStudio.exe")
+    ]])
 endif()

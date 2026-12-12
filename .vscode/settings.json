@@ -1,4 +1,10 @@
 {
+  "cmake.installPrefix": "${workspaceFolder}/build/dist",
+  "cmake.pinnedCommands": [
+    "cmake.install",
+    "workbench.action.tasks.configureTaskRunner",
+    "workbench.action.tasks.runTask"
+  ],
   "hideComments.foldOnHide": true, // 隐藏注释时折叠注释
     // 配置c++格式化器
   "[cpp]": {
