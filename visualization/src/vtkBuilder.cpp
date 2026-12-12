@@ -17,9 +17,11 @@
 
 ConditionSymbols vtkBuilder::buildConditionSymbols(const FEModel &model, const AnalysisStep *step) {
     ConditionSymbols symbols;
-    const auto &loads = step ? step->loads : model.loads;
-    const auto &boundaries = step ? step->boundaries : model.boundaries;
-    for (const auto &load : loads) {
+    if (!step)
+        step = model.primaryStep();
+    if (!step)
+        return symbols;
+    for (const auto &load : step->loads) {
         if (load.degreeOfFreedom < 1 || load.degreeOfFreedom > 3 || load.magnitude == 0.0)
             continue;
         std::unordered_set<MeshId> visited;
@@ -28,7 +30,7 @@ ConditionSymbols vtkBuilder::buildConditionSymbols(const FEModel &model, const A
                 symbols[id].forces[load.degreeOfFreedom - 1] += load.magnitude;
         });
     }
-    for (const auto &boundary : boundaries) {
+    for (const auto &boundary : step->boundaries) {
         if (boundary.degreeOfFreedom < 1 || boundary.degreeOfFreedom > NodalBoundary::dofCount)
             continue;
         forEachTargetNode(model.nodeSets, boundary.target, [&](MeshId id) {

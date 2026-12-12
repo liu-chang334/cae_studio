@@ -67,7 +67,8 @@ void checkSmoothLoading() {
 
 void checkElementAssembly() {
     FEModel model;
-    model.analysisType = AnalysisType::ExplicitDynamics;
+    auto &step = model.steps.emplace_back();
+    step.type = model.analysisType = AnalysisType::ExplicitDynamics;
     model.mesh.nodes = {{30, {0.0, 0.0, 0.0}}, {10, {1.0, 0.0, 0.0}}, {90, {1.0, 1.0, 0.0}}, {70, {0.0, 1.0, 0.0}},
                         {80, {0.0, 0.0, 1.0}}, {20, {1.0, 0.0, 1.0}}, {50, {1.0, 1.0, 1.3}}, {40, {0.0, 1.0, 1.0}}};
     model.mesh.elements.push_back({12, {30, 10, 90, 70, 80, 20, 50, 40}, CellTopology::HEXAHEDRON, ElementFormulation::C3D8});
@@ -76,7 +77,7 @@ void checkElementAssembly() {
     model.materialNameByElementId.emplace(12, "Solid");
     for (const auto &node : model.mesh.nodes) {
         for (int dof = 1; dof <= 3; ++dof)
-            model.boundaries.push_back({node.id, dof, 0.001 * node.id * dof});
+            step.boundaries.push_back({node.id, dof, 0.001 * node.id * dof});
     }
 
     const AnalysisProblemBuilder builder(model);
@@ -92,7 +93,7 @@ void checkElementAssembly() {
         throw std::runtime_error("Distorted element nodal masses were unexpectedly uniform");
 
     const auto result = ExplicitDynamicsSolver{}.solve(problem, {0.001, std::nullopt});
-    model.analysisType = AnalysisType::Static;
+    step.type = model.analysisType = AnalysisType::Static;
     const auto linearSystem = AnalysisProblemBuilder(model).buildLinearStaticSystem(linalg::MatrixStorage::Dense);
     const auto &stiffness = std::get<linalg::MatrixX>(linearSystem.originalCoefficientMatrix);
     for (std::size_t i = 0; i < result.reactions.size(); ++i) {
@@ -108,13 +109,15 @@ void checkJob(const char *path) {
     if (!read.success())
         throw std::runtime_error(read.error);
     const auto &model = read.model;
-    if (model.analysisType != AnalysisType::ExplicitDynamics || !model.explicitDynamicsStep || model.materials.size() != 2 ||
+    if (model.steps.size() != 1 || model.analysisType != AnalysisType::ExplicitDynamics || !model.explicitDynamicsStep ||
+        model.materials.size() != 2 ||
         model.materials[0].density != 7800.0 || model.materials[1].density != 7800.0)
         throw std::runtime_error("Unexpected explicit step or material density in job1");
     const auto &step = *model.explicitDynamicsStep;
-    if (model.loads.size() != 1 || model.loads[0].amplitudeName != "QUASISTATICRAMP" || step.timeIncrement)
+    const auto &loads = model.steps.front().loads;
+    if (loads.size() != 1 || loads[0].amplitudeName != "QUASISTATICRAMP" || step.timeIncrement)
         throw std::runtime_error("Unexpected smooth load or time increment in job1");
-    const auto &amplitude = model.smoothStepAmplitudes.at(model.loads[0].amplitudeName);
+    const auto &amplitude = model.smoothStepAmplitudes.at(loads[0].amplitudeName);
     if (amplitude.size() != 2 || amplitude.front().time != 0.0 || amplitude.front().value != 0.0 ||
         amplitude.back().time != step.duration || amplitude.back().value != 1.0)
         throw std::runtime_error("job1 smooth loading must ramp from zero to the full load over the step");
@@ -154,8 +157,8 @@ void checkJob(const char *path) {
     const auto dof = builder.globalDofIndex(936, 2);
 
     auto staticModel = model;
-    staticModel.analysisType = AnalysisType::Static;
-    staticModel.loads[0].amplitudeName.clear();
+    staticModel.steps.front().type = staticModel.analysisType = AnalysisType::Static;
+    staticModel.steps.front().loads[0].amplitudeName.clear();
     const auto staticSystem = AnalysisProblemBuilder(staticModel).buildLinearStaticSystem();
     LinearStaticSolver staticSolver;
     const auto &staticDisplacements = staticSolver.solve(staticSystem).displacements;

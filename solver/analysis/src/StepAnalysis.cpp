@@ -9,15 +9,10 @@
 
 std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod, linalg::MatrixStorage storage,
                                   linalg::SparseSolverMethod sparseMethod) {
-    AnalysisStep implicitStep;
-    implicitStep.name = "Step-1";
-    implicitStep.type = model.analysisType;
-    implicitStep.explicitDynamics = model.explicitDynamicsStep;
-    implicitStep.loads = model.loads;
-    implicitStep.boundaries = model.boundaries;
-    const auto first = model.steps.empty() ? &implicitStep : model.steps.data();
-    const auto count = model.steps.empty() ? 1 : model.steps.size();
-    const auto last = first + count;
+    if (model.steps.empty())
+        throw std::invalid_argument("模型缺少分析步");
+    const auto first = model.steps.begin();
+    const auto last = model.steps.end();
     const auto executable = std::count_if(first, last, [](const AnalysisStep &step) { return step.type != AnalysisType::Frequency; });
     const bool explicitDynamics = std::any_of(first, last, [](const AnalysisStep &step) {
         return step.type == AnalysisType::ExplicitDynamics;
@@ -33,7 +28,7 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
         }))
         throw std::invalid_argument("暂不支持含塑性材料的静力扰动步");
 
-    AnalysisProblemBuilder builder(model);
+    std::optional<AnalysisProblemBuilder> builder;
     std::optional<RawLinearSystem> linearSystem;
     LinearStaticSolver linearSolver;
     std::optional<AnalysisContext> nonlinearContext;
@@ -42,7 +37,10 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
         if (step->type == AnalysisType::Frequency)
             continue;
         try {
-            builder.setStepConditions(model, *step);
+            if (!builder)
+                builder.emplace(model);
+            else
+                builder->setStepConditions(model, *step);
             const auto fields = step->output.frequency == 0 ? ResultFields{} : step->output.fields;
             StepResult result{step->name, fields, {}};
             const auto appendHistory = [&](auto &frames, auto &material, double startTime) {
@@ -59,12 +57,12 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                 }
             };
             if (step->type == AnalysisType::ExplicitDynamics) {
-                auto solution = ExplicitDynamicsSolver{}.solve(builder.buildExplicitDynamicsProblem(), step->explicitDynamics.value(),
+                auto solution = ExplicitDynamicsSolver{}.solve(builder->buildExplicitDynamicsProblem(), step->explicitDynamics.value(),
                                                                 step->output.intervals.value_or(120), fields, step->output.frequency);
                 appendHistory(solution.frames, solution.elasticFrames, 0.0);
             } else if (plastic) {
                 if (!nonlinearContext)
-                    nonlinearContext.emplace(builder.buildNonlinearStaticProblem());
+                    nonlinearContext.emplace(builder->buildNonlinearStaticProblem());
                 const double startTime = nonlinearContext->time;
                 NonlinearStaticOptions options;
                 options.matrixStorage = storage;
@@ -78,15 +76,15 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                                                                    : std::min(options.minimumIncrement, options.initialIncrement);
                 options.outputFrequency = step->output.frequency.value_or(1);
                 options.fields = fields;
-                auto solution = NonlinearStaticSolver{}.solve(*nonlinearContext, builder.nodalForces(),
-                                                              builder.prescribedDisplacements(), options);
+                auto solution = NonlinearStaticSolver{}.solve(*nonlinearContext, builder->nodalForces(),
+                                                              builder->prescribedDisplacements(), options);
                 appendHistory(solution.frames, solution.materialFrames, startTime);
             } else {
                 if (!linearSystem) {
-                    linearSystem = builder.buildLinearStaticSystem(storage);
+                    linearSystem = builder->buildLinearStaticSystem(storage);
                 } else {
-                    linearSystem->originalRhs = builder.nodalForces();
-                    linearSystem->prescribedValues = builder.prescribedDisplacements();
+                    linearSystem->originalRhs = builder->nodalForces();
+                    linearSystem->prescribedValues = builder->prescribedDisplacements();
                 }
                 const auto &solution = linearSolver.solve(*linearSystem, LinearStaticAlgorithm::Cholesky, constraintMethod, fields,
                                                           sparseMethod);

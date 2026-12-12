@@ -220,6 +220,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     std::optional<CouplingDefinition> pendingCoupling;
     std::unordered_map<std::string, std::string> nodeSetNames;
     StepState stepState = StepState::ModelData;
+    AnalysisStep initialConditions;
     std::size_t stepLine = 0;
     std::vector<StepKeywords> stepKeywords;
     std::vector<std::string> instances;
@@ -577,7 +578,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 return result;
             }
             auto target = section == Section::Load ? NodeTarget{parts[0]} : parseNodeTarget(parts[0]);
-            auto &loads = stepState == StepState::InStep ? model.steps.back().loads : model.loads;
+            auto &loads = stepState == StepState::InStep ? model.steps.back().loads : initialConditions.loads;
             loads.push_back({std::move(target), dof, value, currentLoadAmplitude});
         } else if (section == Section::SmoothAmplitude) {
             while (!parts.empty() && parts.back().empty())
@@ -717,7 +718,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     }
     const bool legacyBoundaryFormat = stepLine == 0 && !hasConcentratedLoad && couplingDefinitions.empty();
     for (const auto &row : boundaryRows) {
-        auto &boundaries = row.step ? model.steps[*row.step].boundaries : model.boundaries;
+        auto &boundaries = row.step ? model.steps[*row.step].boundaries : initialConditions.boundaries;
         bool hasRotations = false;
         if (!appendBoundary(row.fields, legacyBoundaryFormat, boundaries, hasRotations)) {
             result.error =
@@ -841,7 +842,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         }
         return true;
     };
-    if (!validateConditions(model.loads, model.boundaries))
+    if (!validateConditions(initialConditions.loads, initialConditions.boundaries))
         return result;
     const AnalysisStep *general = nullptr;
     const AnalysisStep *perturbation = nullptr;
@@ -850,12 +851,12 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         const auto &keywords = stepKeywords[i];
         if (!validateConditions(step.loads, step.boundaries))
             return result;
+        const auto &previous = general ? *general : initialConditions;
         if (!step.perturbation)
-            inheritConditions(step.loads, general ? general->loads : model.loads, keywords.replaceLoads.value_or(false));
+            inheritConditions(step.loads, previous.loads, keywords.replaceLoads.value_or(false));
         // 扰动荷载单独定义，约束位置沿用基准状态，约束值表示相对基准的位移变化。
-        const auto &previousBoundaries = general ? general->boundaries : model.boundaries;
         const auto localBoundaryCount = step.boundaries.size();
-        inheritConditions(step.boundaries, previousBoundaries, keywords.replaceBoundaries.value_or(false));
+        inheritConditions(step.boundaries, previous.boundaries, keywords.replaceBoundaries.value_or(false));
         if (step.perturbation)
             for (std::size_t j = localBoundaryCount; j < step.boundaries.size(); ++j)
                 step.boundaries[j].displacement = 0.0;
@@ -873,15 +874,13 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             perturbation = nullptr;
         }
     }
-    if (!model.steps.empty()) {
-        const auto first = std::find_if(model.steps.begin(), model.steps.end(),
-                                        [](const AnalysisStep &step) { return step.type != AnalysisType::Frequency; });
-        const auto &step = first == model.steps.end() ? model.steps.front() : *first;
-        model.analysisType = step.type;
-        model.explicitDynamicsStep = step.explicitDynamics;
-        model.loads = step.loads;
-        model.boundaries = step.boundaries;
+    if (model.steps.empty()) {
+        initialConditions.name = "Step-1";
+        model.steps.push_back(std::move(initialConditions));
     }
+    const auto &primary = *model.primaryStep();
+    model.analysisType = primary.type;
+    model.explicitDynamicsStep = primary.explicitDynamics;
     if (ignoredSolidRotation)
         result.warnings.push_back("普通实体节点的转动约束仅供显示，运动耦合参考点的转动约束参与计算");
     std::unordered_map<std::string, std::string> materialNames;

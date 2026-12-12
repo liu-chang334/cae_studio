@@ -394,8 +394,8 @@ void MainWindow::refreshConditionSymbols() {
     const int index = modelStepCombo_->currentIndex();
     if (modelGrid_ && !meshOnlyPreview_ && index >= 0) {
         const auto &steps = currentModel_.steps;
-        if (steps.empty() || static_cast<std::size_t>(index) < steps.size())
-            activeConditions_ = vtkBuilder::buildConditionSymbols(currentModel_, steps.empty() ? nullptr : &steps[index]);
+        if (static_cast<std::size_t>(index) < steps.size())
+            activeConditions_ = vtkBuilder::buildConditionSymbols(currentModel_, &steps[index]);
     }
     modelStepCombo_->setToolTip(modelStepCombo_->currentText());
     viewport_->setConditionSymbols(activeConditions_, loadDisplayMode_, showBoundariesAction_->isChecked());
@@ -728,8 +728,6 @@ void MainWindow::onOpenFile() {
             if (!meshOnlyPreview_) {
                 for (const auto &step : currentModel_.steps)
                     modelStepCombo_->addItem(QString::fromStdString(step.name));
-                if (currentModel_.steps.empty())
-                    modelStepCombo_->addItem(QStringLiteral("Step-1"));
                 modelStepCombo_->setCurrentIndex(0);
             }
         }

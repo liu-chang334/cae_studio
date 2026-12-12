@@ -117,7 +117,8 @@ int main(int argc, char *argv[]) {
         const auto result = AbaqusInpReader{}.read(argv[1]);
         if (!result.success())
             throw std::runtime_error(result.error);
-        if (result.model.analysisType != AnalysisType::Static || result.model.loads.size() != 1 || result.model.boundaries.size() != 3)
+        if (result.model.steps.size() != 1 || result.model.steps.front().type != AnalysisType::Static ||
+            result.model.steps.front().loads.size() != 1 || result.model.steps.front().boundaries.size() != 3)
             throw std::runtime_error("Unexpected analysis type, concentrated loads or expanded boundaries");
 
         const AnalysisProblemBuilder analysis(result.model);

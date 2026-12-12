@@ -132,7 +132,10 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
     }
     if (!model.kinematicCouplings.empty())
         kinematicDofs_ = std::make_shared<const KinematicDofs>(model.mesh, model.kinematicCouplings, nodeIndexById_);
-    initializeNodalConditions(model, model.loads, model.boundaries);
+    if (const auto *step = model.primaryStep())
+        setStepConditions(model, *step);
+    else
+        initializeNodalConditions(model, {}, {});
 }
 
 void AnalysisProblemBuilder::setStepConditions(const FEModel &model, const AnalysisStep &step) {

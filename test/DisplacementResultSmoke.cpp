@@ -845,7 +845,7 @@ void checkStepResults(const std::filesystem::path &beamPath) {
     if (!beam.success())
         throw std::runtime_error("Beam import failed: " + beam.error);
     const auto &beamSteps = beam.model.steps;
-    expect(beamSteps.size() == 6 && beamSteps.front().type == AnalysisType::Frequency &&
+    expect(beamSteps.size() == 6 && beamSteps.front().type == AnalysisType::Frequency && beam.model.primaryStep() == &beamSteps[1] &&
                beamSteps.front().name == "MODES" && beamSteps.front().output.fields.displacement &&
                beamSteps.back().name == "LOAD_SPAN_RIGHT" && beamSteps.back().boundaries.size() == 7 &&
                beamSteps.back().output.fields.displacement && beamSteps.back().output.fields.reaction &&
@@ -935,8 +935,32 @@ U, RF
     const auto model = reader.read(inputPath.toStdWString());
     if (!model.success())
         throw std::runtime_error("Multi-step import failed: " + model.error);
-    expect(model.model.steps[2].loads.size() == 1 && model.model.steps[3].loads.size() == 1,
+    expect(model.model.steps.size() == 6 && model.model.steps[2].loads.size() == 1 && model.model.steps[3].loads.size() == 1,
            "OP=NEW did not replace and propagate the load");
+    const QByteArray legacyDeck = deck.left(deck.indexOf("*Boundary")) +
+                                  "*Boundary\nLeft, 1, 0.0\nLeft, 2, 0.0\nLeft, 3, 0.0\n*Load\nRight, 1, 2\n";
+    QFile legacyInput(directory.filePath(QStringLiteral("legacy.inp")));
+    expect(legacyInput.open(QIODevice::WriteOnly) && legacyInput.write(legacyDeck) == legacyDeck.size(),
+           "Could not write INP without a step");
+    legacyInput.close();
+    auto legacy = reader.read(legacyInput.fileName().toStdWString());
+    expect(legacy.success() && legacy.model.steps.size() == 1, "Missing default analysis step");
+    auto &defaultStep = legacy.model.steps.front();
+    expect(defaultStep.name == "Step-1" && defaultStep.type == AnalysisType::Static &&
+               defaultStep.loads.size() == 1 && defaultStep.boundaries.size() == 3,
+           "Legacy conditions did not import into Step-1");
+    defaultStep.loads.front().magnitude = 3.0;
+    defaultStep.boundaries.front().displacement = 0.01;
+    const AnalysisProblemBuilder legacyBuilder(legacy.model);
+    const auto symbols = vtkBuilder::buildConditionSymbols(legacy.model, nullptr);
+    expect(legacyBuilder.nodalForces()[3] == 3.0 && legacyBuilder.prescribedDisplacements()[0] == 0.01 &&
+               symbols.at(2).forces[0] == 3.0 && symbols.at(1).prescribed[0] == 0.01,
+           "Builder or markers ignored edits to the default step");
+    const auto legacyResults = solveSteps(legacy.model, LinearStaticConstraintMethod::Reduction);
+    expect(legacyResults.size() == 1 && legacyResults.front().name == "Step-1" && legacyResults.front().frames.size() == 1 &&
+               legacyResults.front().frames.front().nodal.displacements.at(3) > 0.01,
+           "Default step did not solve with the updated conditions");
+
     auto displayModel = model.model;
     displayModel.nodeSets.at("Right").push_back(2);
     const auto firstSymbols = vtkBuilder::buildConditionSymbols(displayModel, &displayModel.steps[0]);
