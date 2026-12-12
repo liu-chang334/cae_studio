@@ -40,7 +40,7 @@ std::size_t AnalysisProblemBuilder::indexOf(std::size_t number) const {
     return number - 1;
 }
 
-std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const FEModel &model,
+std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const FEModel &model, AnalysisType analysisType,
                                                   const std::unordered_map<std::string, const MaterialData *> &materialsByName,
                                                   std::unordered_map<std::string, std::shared_ptr<const Material3D>> &materialCache) {
     const std::string label = "Element" + std::to_string(elementId);
@@ -57,7 +57,7 @@ std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const FEMode
     const MaterialData &data = *definition->second;
     if (!data.elastic)  // 如果数据中没有弹性参数
         throw std::invalid_argument(label + " requires a linear elastic material: " + name);
-    if (model.analysisType == AnalysisType::ExplicitDynamics && data.plasticity)
+    if (analysisType == AnalysisType::ExplicitDynamics && data.plasticity)
         throw std::invalid_argument(label + " requires a linear elastic material for explicit dynamics: " + name);
     // 创建新材料实例
     std::shared_ptr<const Material3D> material;
@@ -69,7 +69,9 @@ std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const FEMode
     return material;
 }
 
-AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisType_(model.analysisType) {
+AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
+    const auto *step = model.primaryStep();
+    analysisType_ = step ? step->type : AnalysisType::Static;
     // 01. 构建节点源id->连续0-based节点索引映射表
     nodeIndexById_.reserve(model.mesh.nodes.size());
     for (std::size_t i = 0; i < model.mesh.nodes.size(); ++i) {
@@ -107,7 +109,7 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
                 nodes.push_back(model.mesh.nodes[iter->second]);
             }
             // 05. 查找材料
-            std::shared_ptr<const Material3D> material = resolveMaterial(record.id, model, materialsByName, materialCache);
+            auto material = resolveMaterial(record.id, model, analysisType_, materialsByName, materialCache);
             // 06. 创建计算单元
             try {
                 if (record.formulation == ElementFormulation::C3D8)
@@ -132,8 +134,8 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) : analysisT
     }
     if (!model.kinematicCouplings.empty())
         kinematicDofs_ = std::make_shared<const KinematicDofs>(model.mesh, model.kinematicCouplings, nodeIndexById_);
-    if (const auto *step = model.primaryStep())
-        setStepConditions(model, *step);
+    if (step)
+        initializeNodalConditions(model, step->loads, step->boundaries);
     else
         initializeNodalConditions(model, {}, {});
 }

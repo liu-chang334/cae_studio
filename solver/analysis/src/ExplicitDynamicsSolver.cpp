@@ -1,6 +1,5 @@
 #include "ExplicitDynamicsSolver.h"
 #include "ElementStatesManager.h"
-#include "FEModel.h"
 
 #include <algorithm>
 #include <cmath>
@@ -87,11 +86,12 @@ double evaluateSmoothStep(const SmoothStepAmplitude &amplitude, double time) {
 
 }  // namespace
 
-ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProblem &problem, const ExplicitDynamicsStep &step,
+ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProblem &problem, double duration,
+                                                     std::optional<double> timeIncrement,
                                                      std::size_t outputIntervals, const ResultFields &fields,
                                                      std::optional<std::size_t> outputFrequency) const {
-    if (!std::isfinite(step.duration) || step.duration <= 0.0 ||
-        (step.timeIncrement && (!std::isfinite(*step.timeIncrement) || *step.timeIncrement <= 0.0)))
+    if (!std::isfinite(duration) || duration <= 0.0 ||
+        (timeIncrement && (!std::isfinite(*timeIncrement) || *timeIncrement <= 0.0)))
         throw std::invalid_argument("Explicit step duration and time increment must be finite and positive");
 
     const auto size = problem.lumpedMass.size();
@@ -114,7 +114,7 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
     }
 
     const double stabilityLimit = stableTimeIncrement(problem);
-    const double increment = std::min(step.duration, step.timeIncrement.value_or(0.9 * stabilityLimit));
+    const double increment = std::min(duration, timeIncrement.value_or(0.9 * stabilityLimit));
     if (increment >= stabilityLimit) {
         std::ostringstream message;
         message << "Requested time increment " << increment << " must be below the conservative explicit stability limit "
@@ -184,8 +184,8 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
     const bool outputHistory = fields.any() && (outputFrequency ? *outputFrequency > 0 : outputIntervals > 0);
     if (outputHistory)
         recordFrame();
-    for (std::size_t stepNumber = 1; result.time < step.duration; ++stepNumber) {
-        const double nextTime = std::min(static_cast<double>(stepNumber) * increment, step.duration);
+    for (std::size_t stepNumber = 1; result.time < duration; ++stepNumber) {
+        const double nextTime = std::min(static_cast<double>(stepNumber) * increment, duration);
         const double dt = nextTime - result.time;
         if (dt <= 0.0)
             throw std::invalid_argument("Time increment is too small to advance the explicit step");
@@ -202,9 +202,9 @@ ExplicitDynamicsResult ExplicitDynamicsSolver::solve(const ExplicitDynamicsProbl
         }
         result.time = nextTime;
         if (outputHistory) {
-            const double completedInterval = std::floor((result.time / step.duration) * static_cast<double>(outputIntervals));
+            const double completedInterval = std::floor((result.time / duration) * static_cast<double>(outputIntervals));
             const bool scheduled = outputFrequency ? stepNumber % *outputFrequency == 0 : completedInterval > lastOutputInterval;
-            if (scheduled || result.time == step.duration) {
+            if (scheduled || result.time == duration) {
                 recordFrame();
                 lastOutputInterval = completedInterval;
             }

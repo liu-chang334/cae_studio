@@ -57,8 +57,11 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                 }
             };
             if (step->type == AnalysisType::ExplicitDynamics) {
-                auto solution = ExplicitDynamicsSolver{}.solve(builder->buildExplicitDynamicsProblem(), step->explicitDynamics.value(),
-                                                                step->output.intervals.value_or(120), fields, step->output.frequency);
+                if (!step->explicitDynamics)
+                    throw std::invalid_argument("缺少显式动力分析参数");
+                auto solution = ExplicitDynamicsSolver{}.solve(builder->buildExplicitDynamicsProblem(), step->duration,
+                                                               step->explicitDynamics->timeIncrement, step->output.intervals.value_or(120),
+                                                               fields, step->output.frequency);
                 appendHistory(solution.frames, solution.elasticFrames, 0.0);
             } else if (plastic) {
                 if (!nonlinearContext)

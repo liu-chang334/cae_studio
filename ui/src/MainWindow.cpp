@@ -626,8 +626,8 @@ void MainWindow::updateResultDisplay() {
     const auto array = componentCombo_->currentData().toByteArray();
     const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
     const auto title = (legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle).toUtf8();
-    if (!viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(),
-                               analysisKeyword(currentModel_.analysisType))) {
+    const auto *step = currentModel_.primaryStep();
+    if (!step || !viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(step->type))) {
         viewport_->clearContour();
         viewResultsAction_->setChecked(false);
         appendLog(tr("无法显示结果数组 %1").arg(QString::fromLatin1(array)));
@@ -924,16 +924,21 @@ bool MainWindow::showResultFrame(int index) {
 void MainWindow::onSolve() {
     if (meshOnlyPreview_ || solving_ || !modelGrid_ || resultFilePath_.isEmpty())
         return;  // 如果是网格预览模式/正在求解/vtk网格为空/没有设置结果文件路径, 则不求解直接返回
-    QString selectedMethod = currentModel_.analysisType == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("分析步");
+    const auto *step = currentModel_.primaryStep();
+    if (!step) {
+        appendLog(tr("模型缺少分析步"));
+        return;
+    }
+    QString selectedMethod = step->type == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("分析步");
     auto constraintMethod = LinearStaticConstraintMethod::Reduction;
     auto matrixStorage = linalg::MatrixStorage::Sparse;
     auto sparseMethod = linalg::SparseSolverMethod::EigenCholesky;
-    const bool nonlinearStatic = currentModel_.analysisType == AnalysisType::Static &&
+    const bool nonlinearStatic = step->type == AnalysisType::Static &&
                                  std::any_of(currentModel_.materials.begin(), currentModel_.materials.end(),
                                              [](const MaterialData &material) { return material.plasticity.has_value(); });
     if (nonlinearStatic)
         selectedMethod = tr("增量非线性静力 · Newton · 约化法");
-    if (currentModel_.analysisType == AnalysisType::Static) {
+    if (step->type == AnalysisType::Static) {
         QDialog methodDialog(this);  // 局部对话框
         methodDialog.setWindowTitle(nonlinearStatic ? tr("非线性静力求解") : tr("线性静力求解"));
         methodDialog.setMinimumWidth(300);

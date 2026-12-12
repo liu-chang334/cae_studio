@@ -5,8 +5,6 @@
 #include "ExplicitDynamicsProblem.h"
 #include "OutputRequest.h"
 
-struct ExplicitDynamicsStep;
-
 struct ExplicitDynamicsResult {
     linalg::VectorX displacements;
     linalg::VectorX velocities;
@@ -23,7 +21,7 @@ struct ExplicitDynamicsResult {
 class ExplicitDynamicsSolver {
 public:
     // 需要帧输出时，保存初始状态和各输出时刻之后的第一个完整积分步。
-    ExplicitDynamicsResult solve(const ExplicitDynamicsProblem &problem, const ExplicitDynamicsStep &step,
+    ExplicitDynamicsResult solve(const ExplicitDynamicsProblem &problem, double duration, std::optional<double> timeIncrement,
                                  std::size_t outputIntervals = 0, const ResultFields &fields = {true, true, true, true},
                                  std::optional<std::size_t> outputFrequency = std::nullopt) const;
 };

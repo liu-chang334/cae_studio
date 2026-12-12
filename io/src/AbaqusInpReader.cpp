@@ -664,9 +664,10 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                                            "*DYNAMIC, EXPLICIT 需要正的总时间。首列在 DIRECT USER CONTROL 下填写正步长，其余情况留空");
                 return result;
             }
-            step.explicitDynamics =
-                ExplicitDynamicsStep{duration, directExplicitTime ? std::optional<double>{increment} : std::nullopt};
             step.duration = duration;
+            auto &parameters = step.explicitDynamics.emplace();
+            if (directExplicitTime)
+                parameters.timeIncrement = increment;
         } else if (section == Section::StaticTime) {
             auto &step = model.steps.back();
             auto &stepData = stepKeywords.back();
@@ -878,9 +879,6 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         initialConditions.name = "Step-1";
         model.steps.push_back(std::move(initialConditions));
     }
-    const auto &primary = *model.primaryStep();
-    model.analysisType = primary.type;
-    model.explicitDynamicsStep = primary.explicitDynamics;
     if (ignoredSolidRotation)
         result.warnings.push_back("普通实体节点的转动约束仅供显示，运动耦合参考点的转动约束参与计算");
     std::unordered_map<std::string, std::string> materialNames;

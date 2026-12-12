@@ -383,15 +383,27 @@ S, E
         expect(plastic[0].frames.back().nodal.displacements.at(builder.globalDofIndex(nodeId, 3)) < -0.01,
                "New element did not capture yielding");
 
-    auto dynamics = model;
-    dynamics.analysisType = dynamics.steps[0].type = AnalysisType::ExplicitDynamics;
-    dynamics.steps[0].explicitDynamics = ExplicitDynamicsStep{0.001, 0.0001};
+    auto dynamicDeck = deck;
+    dynamicDeck.replace("*Static", "*Dynamic, Explicit, Direct User Control\n0.0001, 0.002");
+    QFile dynamicInput(directory.filePath(QStringLiteral("dynamic.inp")));
+    expect(dynamicInput.open(QIODevice::WriteOnly) && dynamicInput.write(dynamicDeck) == dynamicDeck.size(),
+           "Could not write direct time increment input");
+    dynamicInput.close();
+    auto dynamicRead = AbaqusInpReader{}.read(dynamicInput.fileName().toStdWString());
+    auto &dynamics = dynamicRead.model;
+    expect(dynamicRead.success() && dynamics.steps.size() == 1, "Explicit dynamics import failed");
+    auto &dynamicStep = dynamics.steps.front();
+    expect(dynamicStep.type == AnalysisType::ExplicitDynamics && near(dynamicStep.duration, 0.002) &&
+               dynamicStep.explicitDynamics && dynamicStep.explicitDynamics->timeIncrement == 0.0001,
+           "Explicit duration or direct time increment was lost during import");
+    dynamicStep.duration = 0.001;
     const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
     for (std::size_t dof = 0; dof < mass.size(); ++dof)
         expect(near(mass[dof], dof < 24 ? 0.75 : 0.25), "Incorrect brick or tetrahedron lumped mass");
     const auto dynamicResults = solveSteps(dynamics, LinearStaticConstraintMethod::Reduction);
     const auto &last = dynamicResults[0].frames.back();
-    expect(near(last.nodal.time, 0.001), "New element explicit step did not reach its end time");
+    expect(near(last.nodal.time, 0.001) && near(dynamicResults[0].frames.at(1).nodal.time, 0.0001),
+           "Explicit solver did not use the edited duration and imported increment");
     for (const MeshId nodeId : {7, 12})
         expect(last.nodal.displacements.at(builder.globalDofIndex(nodeId, 3)) < 0.0, "New element did not advance in dynamics");
 
@@ -586,8 +598,9 @@ S, E
                "C3D10 sparse and dense plastic responses disagree");
 
     auto dynamics = model;
-    dynamics.analysisType = dynamics.steps[0].type = AnalysisType::ExplicitDynamics;
-    dynamics.steps[0].explicitDynamics = ExplicitDynamicsStep{0.001, 0.0001};
+    dynamics.steps[0].type = AnalysisType::ExplicitDynamics;
+    dynamics.steps[0].duration = 0.001;
+    dynamics.steps[0].explicitDynamics = ExplicitDynamicsStep{0.0001};
     const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
     for (std::size_t dof = 0; dof < mass.size(); ++dof)
         expect(near(mass[dof], dof < 12 ? 1.0 / 36.0 : 4.0 / 27.0), "C3D10 diagonal mass was incorrect");
@@ -1173,11 +1186,11 @@ U, RF
 
     auto explicitModel = model.model;
     explicitModel.materials.front().density = 1.0;
-    explicitModel.analysisType = AnalysisType::ExplicitDynamics;
     explicitModel.steps.resize(1);
     auto &explicitStep = explicitModel.steps.front();
     explicitStep.type = AnalysisType::ExplicitDynamics;
-    explicitStep.explicitDynamics = ExplicitDynamicsStep{0.05, std::nullopt};
+    explicitStep.duration = 0.05;
+    explicitStep.explicitDynamics.emplace();
     explicitStep.output.fields = {false, true, false, false};
     explicitStep.output.frequency = 2;
     const auto explicitResults = solveSteps(explicitModel, LinearStaticConstraintMethod::Reduction);
