@@ -627,7 +627,7 @@ void MainWindow::updateResultDisplay() {
     const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
     const auto title = (legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle).toUtf8();
     const auto *step = currentModel_.primaryStep();
-    if (!step || !viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(step->type))) {
+    if (!step || !viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(step->type()))) {
         viewport_->clearContour();
         viewResultsAction_->setChecked(false);
         appendLog(tr("无法显示结果数组 %1").arg(QString::fromLatin1(array)));
@@ -929,16 +929,15 @@ void MainWindow::onSolve() {
         appendLog(tr("模型缺少分析步"));
         return;
     }
-    QString selectedMethod = step->type == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("分析步");
+    const auto type = step->type();
+    QString selectedMethod = type == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("分析步");
     auto constraintMethod = LinearStaticConstraintMethod::Reduction;
     auto matrixStorage = linalg::MatrixStorage::Sparse;
     auto sparseMethod = linalg::SparseSolverMethod::EigenCholesky;
-    const bool nonlinearStatic = step->type == AnalysisType::Static &&
-                                 std::any_of(currentModel_.materials.begin(), currentModel_.materials.end(),
-                                             [](const MaterialData &material) { return material.plasticity.has_value(); });
+    const bool nonlinearStatic = type == AnalysisType::Static && currentModel_.materialDatabase.hasPlasticity();
     if (nonlinearStatic)
         selectedMethod = tr("增量非线性静力 · Newton · 约化法");
-    if (step->type == AnalysisType::Static) {
+    if (type == AnalysisType::Static) {
         QDialog methodDialog(this);  // 局部对话框
         methodDialog.setWindowTitle(nonlinearStatic ? tr("非线性静力求解") : tr("线性静力求解"));
         methodDialog.setMinimumWidth(300);

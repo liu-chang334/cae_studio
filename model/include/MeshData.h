@@ -1,9 +1,17 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <map>
+#include <string>
 #include <vector>
 
 using MeshId = std::int64_t;  // 源网格或源节点id
+
+/// @brief 节点集映射表
+using NodeSets = std::map<std::string, std::vector<MeshId>>;
+
+/// @brief 单元集映射表
+using ElemSets = std::map<std::string, std::vector<MeshId>>;
 
 enum class CellTopology {
     Unknown,
@@ -41,9 +49,11 @@ struct MeshElement {
 
 /**
  * @brief 网格数据
- * @details 网格数据只包含节点和单元
+ * @details 包含节点、单元及其命名集合
  */
 struct MeshData {
     std::vector<MeshNode> nodes;
     std::vector<MeshElement> elements;
+    NodeSets nodeSets;
+    ElemSets elemSets;
 };

@@ -117,10 +117,14 @@ int main(int argc, char *argv[]) {
         const auto result = AbaqusInpReader{}.read(argv[1]);
         if (!result.success())
             throw std::runtime_error(result.error);
-        if (result.model.steps.size() != 1 || result.model.steps.front().type != AnalysisType::Static ||
+        if (result.model.steps.size() != 1 || result.model.steps.front().type() != AnalysisType::Static ||
             result.model.steps.front().loads.size() != 1 || result.model.steps.front().boundaries.size() != 3)
             throw std::runtime_error("Unexpected analysis type, concentrated loads or expanded boundaries");
 
+        const auto &database = result.model.materialDatabase;
+        if (result.model.mesh.elemSets.at("ESET-1").size() != 300 || database.materialNameFor(300) != "Mat-1" ||
+            database.materialNameFor(301) != "Mat-2")
+            throw std::runtime_error("Element sets and material assignments do not agree");
         const AnalysisProblemBuilder analysis(result.model);
         if (analysis.elementCount() != 625)
             throw std::runtime_error("Expected 625 elements, got " + std::to_string(analysis.elementCount()));
@@ -145,7 +149,7 @@ int main(int argc, char *argv[]) {
         const auto &K = *std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
         if (K.rows() != 2808 || K.cols() != 2808 || !K.isCompressed() || K.nonZeros() >= K.rows() * K.cols() / 10)
             throw std::runtime_error("Unexpected global sparse stiffness dimensions or nonzero count");
-        for (const auto nodeId : result.model.nodeSets.at("nSet-2")) {
+        for (const auto nodeId : result.model.mesh.nodeSets.at("nSet-2")) {
             for (int dof = 1; dof <= 3; ++dof) {
                 if (system.prescribedValues[analysis.globalDofIndex(nodeId, dof)] != 0.0)
                     throw std::runtime_error("Support displacement was not set to zero");

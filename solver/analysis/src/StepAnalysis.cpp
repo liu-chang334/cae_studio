@@ -13,18 +13,17 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
         throw std::invalid_argument("模型缺少分析步");
     const auto first = model.steps.begin();
     const auto last = model.steps.end();
-    const auto executable = std::count_if(first, last, [](const AnalysisStep &step) { return step.type != AnalysisType::Frequency; });
+    const auto executable = std::count_if(first, last, [](const AnalysisStep &step) { return step.type() != AnalysisType::Frequency; });
     const bool explicitDynamics = std::any_of(first, last, [](const AnalysisStep &step) {
-        return step.type == AnalysisType::ExplicitDynamics;
+        return step.type() == AnalysisType::ExplicitDynamics;
     });
     if (executable == 0)
         throw std::invalid_argument("当前没有可求解的分析步，暂不支持模态求解");
     if (explicitDynamics && executable != 1)
         throw std::invalid_argument("显式动力求解目前仅支持一个动力步");
-    const bool plastic = std::any_of(model.materials.begin(), model.materials.end(),
-                                     [](const MaterialData &material) { return material.plasticity.has_value(); });
+    const bool plastic = model.materialDatabase.hasPlasticity();
     if (plastic && std::any_of(first, last, [](const AnalysisStep &step) {
-            return step.type == AnalysisType::Static && step.perturbation;
+            return step.type() == AnalysisType::Static && step.isPerturbation();
         }))
         throw std::invalid_argument("暂不支持含塑性材料的静力扰动步");
 
@@ -34,7 +33,7 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
     std::optional<AnalysisContext> nonlinearContext;
     std::vector<StepResult> results;
     for (auto step = first; step != last; ++step) {
-        if (step->type == AnalysisType::Frequency)
+        if (step->type() == AnalysisType::Frequency)
             continue;
         try {
             if (!builder)
@@ -56,11 +55,9 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                     }
                 }
             };
-            if (step->type == AnalysisType::ExplicitDynamics) {
-                if (!step->explicitDynamics)
-                    throw std::invalid_argument("缺少显式动力分析参数");
+            if (const auto *dynamics = std::get_if<ExplicitDynamicsStep>(&step->parameters)) {
                 auto solution = ExplicitDynamicsSolver{}.solve(builder->buildExplicitDynamicsProblem(), step->duration,
-                                                               step->explicitDynamics->timeIncrement, step->output.intervals.value_or(120),
+                                                               dynamics->timeIncrement, step->output.intervals.value_or(120),
                                                                fields, step->output.frequency);
                 appendHistory(solution.frames, solution.elasticFrames, 0.0);
             } else if (plastic) {
@@ -71,12 +68,13 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                 options.matrixStorage = storage;
                 options.sparseMethod = sparseMethod;
                 options.duration = step->duration;
-                if (step->initialIncrement)
-                    options.initialIncrement = std::min(1.0, *step->initialIncrement / step->duration);
-                if (step->maximumIncrement)
-                    options.initialIncrement = std::min(options.initialIncrement, *step->maximumIncrement / step->duration);
-                options.minimumIncrement = step->minimumIncrement ? *step->minimumIncrement / step->duration
-                                                                   : std::min(options.minimumIncrement, options.initialIncrement);
+                const auto &parameters = std::get<StaticStep>(step->parameters);
+                if (parameters.initialIncrement)
+                    options.initialIncrement = std::min(1.0, *parameters.initialIncrement / step->duration);
+                if (parameters.maximumIncrement)
+                    options.initialIncrement = std::min(options.initialIncrement, *parameters.maximumIncrement / step->duration);
+                options.minimumIncrement = parameters.minimumIncrement ? *parameters.minimumIncrement / step->duration
+                                                                        : std::min(options.minimumIncrement, options.initialIncrement);
                 options.outputFrequency = step->output.frequency.value_or(1);
                 options.fields = fields;
                 auto solution = NonlinearStaticSolver{}.solve(*nonlinearContext, builder->nodalForces(),
@@ -93,7 +91,7 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                                                           sparseMethod);
                 if (fields.any()) {
                     auto &frame = result.frames.emplace_back();
-                    frame.nodal.time = step->perturbation ? 0.0 : step->duration;
+                    frame.nodal.time = step->isPerturbation() ? 0.0 : step->duration;
                     if (fields.displacement)
                         frame.nodal.displacements = solution.displacements;
                     frame.nodal.reactions = solution.reactions;

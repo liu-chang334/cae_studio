@@ -97,7 +97,7 @@ int main(int argc, char **argv) {
             expect(unloaded.frames[i].time > unloaded.frames[i - 1].time, "Continuation frame times not increasing");
         // 线弹性通过同一增量流程，应与全量线性求解一致。
         auto elasticModel = read.model;
-        elasticModel.materials[0].plasticity.reset();
+        elasticModel.materialDatabase.materials[0].plasticity.reset();
         AnalysisProblemBuilder elasticBuilder(elasticModel);
         const auto elasticProblem = elasticBuilder.buildNonlinearStaticProblem();
         AnalysisContext elasticContext(elasticProblem);

@@ -159,8 +159,8 @@ void checkNodalResults() {
             element.nodeIds.push_back(entry->second);
         }
         const auto material = "material-" + std::to_string(id);
-        model.materials.push_back({material, IsotropicElasticData{1000.0 * (block + 1), 0.25}});
-        model.materialNameByElementId.emplace(id, material);
+        model.materialDatabase.materials.push_back({material, IsotropicElasticData{1000.0 * (block + 1), 0.25}});
+        model.materialDatabase.assignMaterial(id, material);
         model.mesh.elements.push_back(std::move(element));
     }
     constexpr MeshId isolatedId = 999;
@@ -377,24 +377,38 @@ S, E
                "One-point CSV results did not round-trip");
 
     auto nonlinear = model;
-    nonlinear.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
+    auto &database = nonlinear.materialDatabase;
+    expect(database.assignMaterial(41, "Solid") && !database.assignMaterial(41, "Other") && database.materialNameFor(41) == "Solid",
+           "Repeated or conflicting material assignment changed the original material");
+    database.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
     const auto plastic = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
     for (const MeshId nodeId : {7, 12})
         expect(plastic[0].frames.back().nodal.displacements.at(builder.globalDofIndex(nodeId, 3)) < -0.01,
                "New element did not capture yielding");
 
-    auto dynamicDeck = deck;
-    dynamicDeck.replace("*Static", "*Dynamic, Explicit, Direct User Control\n0.0001, 0.002");
-    QFile dynamicInput(directory.filePath(QStringLiteral("dynamic.inp")));
-    expect(dynamicInput.open(QIODevice::WriteOnly) && dynamicInput.write(dynamicDeck) == dynamicDeck.size(),
-           "Could not write direct time increment input");
-    dynamicInput.close();
-    auto dynamicRead = AbaqusInpReader{}.read(dynamicInput.fileName().toStdWString());
+    const auto readProcedure = [&](const QByteArray &procedure) {
+        auto modified = deck;
+        modified.replace("*Static", procedure);
+        QFile file(directory.filePath(QStringLiteral("procedure.inp")));
+        expect(file.open(QIODevice::WriteOnly) && file.write(modified) == modified.size(), "Could not write procedure input");
+        file.close();
+        return AbaqusInpReader{}.read(file.fileName().toStdWString());
+    };
+    const auto staticRead = readProcedure("*Static\n0.1, 2, 0.001, 0.5");
+    expect(staticRead.success() && staticRead.model.steps.size() == 1, "Static time data import failed");
+    const auto &staticStep = staticRead.model.steps.front();
+    const auto &increments = std::get<StaticStep>(staticStep.parameters);
+    expect(staticStep.duration == 2.0 && increments.initialIncrement == 0.1 && increments.minimumIncrement == 0.001 &&
+               increments.maximumIncrement == 0.5,
+           "Static duration or increment limits were lost during import");
+    expect(!readProcedure("*Dynamic, Explicit").success(), "Accepted a missing explicit duration");
+    expect(!readProcedure("*Dynamic, Explicit\n, 0.002\n, 0.003").success(), "Accepted duplicate explicit time data");
+    auto dynamicRead = readProcedure("*Dynamic, Explicit, Direct User Control\n0.0001, 0.002");
     auto &dynamics = dynamicRead.model;
     expect(dynamicRead.success() && dynamics.steps.size() == 1, "Explicit dynamics import failed");
     auto &dynamicStep = dynamics.steps.front();
-    expect(dynamicStep.type == AnalysisType::ExplicitDynamics && near(dynamicStep.duration, 0.002) &&
-               dynamicStep.explicitDynamics && dynamicStep.explicitDynamics->timeIncrement == 0.0001,
+    expect(dynamicStep.type() == AnalysisType::ExplicitDynamics && near(dynamicStep.duration, 0.002) &&
+               std::get<ExplicitDynamicsStep>(dynamicStep.parameters).timeIncrement == 0.0001,
            "Explicit duration or direct time increment was lost during import");
     dynamicStep.duration = 0.001;
     const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
@@ -580,11 +594,11 @@ S, E
            "C3D10 integration-point CSV did not round-trip");
 
     auto nonlinear = model;
-    nonlinear.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
+    nonlinear.materialDatabase.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
     const auto nonlinearResults = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
     expect(near(nonlinearResults.at(0).frames.back().nodal.displacements.at(freeDof), 0.01),
            "C3D10 incremental solution did not reproduce the elastic response below yield");
-    nonlinear.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
+    nonlinear.materialDatabase.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
     const auto plasticResults = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
     const auto &plasticFrame = plasticResults.at(0).frames.back();
     const auto &plasticStress = plasticFrame.material.integrationPoints.at(0).at(3).stress;
@@ -598,9 +612,8 @@ S, E
                "C3D10 sparse and dense plastic responses disagree");
 
     auto dynamics = model;
-    dynamics.steps[0].type = AnalysisType::ExplicitDynamics;
     dynamics.steps[0].duration = 0.001;
-    dynamics.steps[0].explicitDynamics = ExplicitDynamicsStep{0.0001};
+    dynamics.steps[0].parameters = ExplicitDynamicsStep{0.0001};
     const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
     for (std::size_t dof = 0; dof < mass.size(); ++dof)
         expect(near(mass[dof], dof < 12 ? 1.0 / 36.0 : 4.0 / 27.0), "C3D10 diagonal mass was incorrect");
@@ -827,7 +840,7 @@ Base, 1, 3
             compare(dense, eigen);
     }
     auto nonlinear = model;
-    nonlinear.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
+    nonlinear.materialDatabase.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
     const auto incremental = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction, linalg::MatrixStorage::Sparse,
                                         linalg::SparseSolverMethod::NativePcg);
     compare(eigen, incremental);
@@ -858,7 +871,8 @@ void checkStepResults(const std::filesystem::path &beamPath) {
     if (!beam.success())
         throw std::runtime_error("Beam import failed: " + beam.error);
     const auto &beamSteps = beam.model.steps;
-    expect(beamSteps.size() == 6 && beamSteps.front().type == AnalysisType::Frequency && beam.model.primaryStep() == &beamSteps[1] &&
+    expect(beamSteps.size() == 6 && beamSteps.front().type() == AnalysisType::Frequency && beam.model.primaryStep() == &beamSteps[1] &&
+               beamSteps.front().isPerturbation() && std::get<FrequencyStep>(beamSteps.front().parameters).modeCount == 5 &&
                beamSteps.front().name == "MODES" && beamSteps.front().output.fields.displacement &&
                beamSteps.back().name == "LOAD_SPAN_RIGHT" && beamSteps.back().boundaries.size() == 7 &&
                beamSteps.back().output.fields.displacement && beamSteps.back().output.fields.reaction &&
@@ -866,8 +880,8 @@ void checkStepResults(const std::filesystem::path &beamPath) {
                beamSteps.back().output.fields.reactionMoment && beam.model.kinematicCouplings.size() == 2 &&
                beam.model.kinematicCouplings[0].referenceNode == 71256 &&
                beam.model.kinematicCouplings[1].referenceNode == 71257 &&
-               beam.model.kinematicCouplings[0].surfaceNodes.size() == beam.model.nodeSets.at("LEFT_FACE").size() &&
-               beam.model.kinematicCouplings[1].surfaceNodes.size() == beam.model.nodeSets.at("RIGHT_FACE").size(),
+               beam.model.kinematicCouplings[0].surfaceNodes.size() == beam.model.mesh.nodeSets.at("LEFT_FACE").size() &&
+               beam.model.kinematicCouplings[1].surfaceNodes.size() == beam.model.mesh.nodeSets.at("RIGHT_FACE").size(),
            "Beam step, boundary or output data did not import");
 
     QTemporaryDir directory;
@@ -959,7 +973,7 @@ U, RF
     auto legacy = reader.read(legacyInput.fileName().toStdWString());
     expect(legacy.success() && legacy.model.steps.size() == 1, "Missing default analysis step");
     auto &defaultStep = legacy.model.steps.front();
-    expect(defaultStep.name == "Step-1" && defaultStep.type == AnalysisType::Static &&
+    expect(defaultStep.name == "Step-1" && defaultStep.type() == AnalysisType::Static &&
                defaultStep.loads.size() == 1 && defaultStep.boundaries.size() == 3,
            "Legacy conditions did not import into Step-1");
     defaultStep.loads.front().magnitude = 3.0;
@@ -975,7 +989,7 @@ U, RF
            "Default step did not solve with the updated conditions");
 
     auto displayModel = model.model;
-    displayModel.nodeSets.at("Right").push_back(2);
+    displayModel.mesh.nodeSets.at("Right").push_back(2);
     const auto firstSymbols = vtkBuilder::buildConditionSymbols(displayModel, &displayModel.steps[0]);
     const auto modifiedSymbols = vtkBuilder::buildConditionSymbols(displayModel, &displayModel.steps[1]);
     const auto replacementSymbols = vtkBuilder::buildConditionSymbols(displayModel, &displayModel.steps[2]);
@@ -1185,12 +1199,11 @@ U, RF
            "Switching steps kept an old contour array or omitted a requested array");
 
     auto explicitModel = model.model;
-    explicitModel.materials.front().density = 1.0;
+    explicitModel.materialDatabase.materials.front().density = 1.0;
     explicitModel.steps.resize(1);
     auto &explicitStep = explicitModel.steps.front();
-    explicitStep.type = AnalysisType::ExplicitDynamics;
     explicitStep.duration = 0.05;
-    explicitStep.explicitDynamics.emplace();
+    explicitStep.parameters = ExplicitDynamicsStep{};
     explicitStep.output.fields = {false, true, false, false};
     explicitStep.output.frequency = 2;
     const auto explicitResults = solveSteps(explicitModel, LinearStaticConstraintMethod::Reduction);
@@ -1202,7 +1215,7 @@ U, RF
            "Explicit dynamics did not record the requested reactions at the requested frames");
 
     auto plastic = model.model;
-    plastic.materials.front().plasticity = MisesPlasticityData{{{1.0, 0.0}, {1.2, 0.1}}};
+    plastic.materialDatabase.materials.front().plasticity = MisesPlasticityData{{{1.0, 0.0}, {1.2, 0.1}}};
     plastic.steps.resize(2);
     auto &loading = plastic.steps[0];
     loading.loads.clear();

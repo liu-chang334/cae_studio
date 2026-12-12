@@ -40,14 +40,11 @@ std::size_t AnalysisProblemBuilder::indexOf(std::size_t number) const {
     return number - 1;
 }
 
-std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const FEModel &model, AnalysisType analysisType,
+std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const MaterialDatabase &database, AnalysisType analysisType,
                                                   const std::unordered_map<std::string, const MaterialData *> &materialsByName,
                                                   std::unordered_map<std::string, std::shared_ptr<const Material3D>> &materialCache) {
     const std::string label = "Element" + std::to_string(elementId);
-    const auto assignment = model.materialNameByElementId.find(elementId);  // 源单元id->材料名
-    if (assignment == model.materialNameByElementId.end())
-        throw std::invalid_argument(label + " has no material assignment");
-    const std::string &name = assignment->second;
+    const std::string &name = database.materialNameFor(elementId);
     const auto cached = materialCache.find(name);  // 材料名->已缓存材料
     if (cached != materialCache.end())
         return cached->second;  // 已有缓存
@@ -71,7 +68,7 @@ std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const FEMode
 
 AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
     const auto *step = model.primaryStep();
-    analysisType_ = step ? step->type : AnalysisType::Static;
+    analysisType_ = step ? step->type() : AnalysisType::Static;
     // 01. 构建节点源id->连续0-based节点索引映射表
     nodeIndexById_.reserve(model.mesh.nodes.size());
     for (std::size_t i = 0; i < model.mesh.nodes.size(); ++i) {
@@ -81,8 +78,9 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
     }
     // 02. 构建材料名->材料地址映射表
     std::unordered_map<std::string, const MaterialData *> materialsByName;
-    for (const auto &data : model.materials) {
-        hasPlasticity_ = hasPlasticity_ || data.plasticity.has_value();
+    const auto &database = model.materialDatabase;
+    hasPlasticity_ = database.hasPlasticity();
+    for (const auto &data : database.materials) {
         if (!materialsByName.emplace(data.name, &data).second)  // 检查材料名是否重复
             throw std::invalid_argument("Duplicate material name: " + data.name);
     }
@@ -109,7 +107,7 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
                 nodes.push_back(model.mesh.nodes[iter->second]);
             }
             // 05. 查找材料
-            auto material = resolveMaterial(record.id, model, analysisType_, materialsByName, materialCache);
+            auto material = resolveMaterial(record.id, database, analysisType_, materialsByName, materialCache);
             // 06. 创建计算单元
             try {
                 if (record.formulation == ElementFormulation::C3D8)
@@ -141,7 +139,7 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
 }
 
 void AnalysisProblemBuilder::setStepConditions(const FEModel &model, const AnalysisStep &step) {
-    analysisType_ = step.type;
+    analysisType_ = step.type();
     initializeNodalConditions(model, step.loads, step.boundaries);
 }
 
@@ -170,7 +168,7 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, con
             forces = &timeDependentLoads_[index->second].magnitudes;
         }
         std::unordered_set<MeshId> loadedNodes;
-        forEachTargetNode(model.nodeSets, load.target, [&](MeshId nodeId) {
+        forEachTargetNode(model.mesh.nodeSets, load.target, [&](MeshId nodeId) {
             if (!loadedNodes.insert(nodeId).second)
                 return;
             if (kinematicDofs_) {
@@ -189,7 +187,7 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, con
             continue;
         if (!std::isfinite(boundary.displacement))
             throw std::invalid_argument("Prescribed displacement must be finite");
-        forEachTargetNode(model.nodeSets, boundary.target, [&](MeshId nodeId) {
+        forEachTargetNode(model.mesh.nodeSets, boundary.target, [&](MeshId nodeId) {
             if (kinematicDofs_) {
                 const auto node = globalDofIndex(nodeId, 1) / 3;
                 if (boundary.degreeOfFreedom < 1 || boundary.degreeOfFreedom > NodalBoundary::dofCount)

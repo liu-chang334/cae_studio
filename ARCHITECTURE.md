@@ -195,19 +195,46 @@ void transferFields(Frame &frame, const ResultFields &fields, Vector vector, Com
 
 ```mermaid
 classDiagram
-    MeshNode : id
-    MeshNode : coordinates
-    MeshElement : id
-    MeshElement : nodeIds
-    MeshData *-- "0..*" MeshNode : nodes
-    MeshData *-- "0..*" MeshElement : elements
+    direction LR
+    MeshNode : id 节点编号
+    MeshNode : coordinates 节点坐标
+    MeshElement : id 单元编号
+    MeshElement : nodeIds 单元连接表
+    MeshData *-- "0..*" MeshNode : nodes 节点数组
+    MeshData *-- "0..*" MeshElement : elements 单元数组
+    MeshData *-- "1" NodeSets : nodeSets 节点集映射表
+    MeshData *-- "1" ElemSets : elemSets 单元集映射表
 
-    AnalysisStep *-- "0..*" NodalLoad : loads
-    AnalysisStep *-- "0..*" NodalBoundary : boundaries
+    ElementMaterialMap : 原始单元号对应材料名称
+    MaterialDatabase *-- "0..*" MaterialData : materials 材料定义
+    MaterialDatabase *-- "1" ElementMaterialMap : materialNameByElementId 单元材料分配表
+    AmplitudeMap *-- "0..*" SmoothStepAmplitude : 按幅值名称存储
 
-    class MaterialData
-    FEModel *-- "1" MeshData : mesh
-    FEModel *-- "0..*" MaterialData : materials
-    FEModel *-- "0..*" AnalysisStep : steps
+    StaticStep : bool perturbation 是否为线性扰动分析步
+    StaticStep : optional~double~ initialIncrement 初始增量步长
+    StaticStep : optional~double~ minimumIncrement 最小增量步长
+    StaticStep : optional~double~ maximumIncrement 最大增量步长
+    ExplicitDynamicsStep : optional~double~ timeIncrement 指定时间步长
+    FrequencyStep : optional~size_t~ modeCount 请求模态阶数
+    class StepParameters {
+        <<variant>>
+    }
+    StepParameters ..> StaticStep : 静力分析
+    StepParameters ..> ExplicitDynamicsStep : 显式动力分析
+    StepParameters ..> FrequencyStep : 模态分析
 
+    AnalysisStep : string name 分析步名称
+    AnalysisStep : double duration 分析步总时长
+    AnalysisStep : +type() AnalysisType
+    AnalysisStep : +isPerturbation() bool
+    AnalysisStep *-- "1" StepParameters : parameters 分析参数三选一
+    AnalysisStep *-- "0..*" NodalLoad : loads 节点载荷
+    AnalysisStep *-- "0..*" NodalBoundary : boundaries 边界条件
+    AnalysisStep *-- "1" OutputRequest : output 输出控制
+
+    FEModel *-- "1" MeshData : mesh 网格数据
+    FEModel *-- "1" MaterialDatabase : materialDatabase 材料数据库
+    FEModel *-- "1" AmplitudeMap : smoothStepAmplitudes 幅值曲线映射表
+    FEModel *-- "0..*" AnalysisStep : steps 分析步
+    FEModel *-- "0..*" KinematicCoupling : kinematicCouplings 运动耦合约束集合
 ```

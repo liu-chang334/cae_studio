@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <unordered_map>
 #include <unordered_set>
@@ -21,6 +22,7 @@ enum Section {
     Density,  // *DENSITY材料密度
     ExplicitTime,  // *DYNAMIC, EXPLICIT总时间和可选固定时间步长
     StaticTime,
+    FrequencyData,
     SmoothAmplitude,  // SMOOTH STEP幅值的时间和值对
     NodeOutput,
     ElementOutput,
@@ -59,7 +61,7 @@ struct StepKeywords {
     std::optional<bool> replaceBoundaries;
     bool fieldOutput = false;
     bool clearsFieldOutput = false;
-    bool staticTime = false;
+    bool hasTimeData = false;
 };
 
 std::string trim(const std::string &text) {
@@ -201,6 +203,9 @@ void inheritConditions(std::vector<Condition> &current, const std::vector<Condit
 AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, AbaqusReadMode mode) const {
     AbaqusReadResult result;
     auto &model = result.model;
+    auto &materials = model.materialDatabase.materials;
+    auto &nodeSets = model.mesh.nodeSets;
+    auto &elemSets = model.mesh.elemSets;
     std::ifstream input(path);
     if (!input) {
         result.error = "无法打开文件: " + path.u8string();
@@ -226,6 +231,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     std::vector<std::string> instances;
     std::unordered_set<std::string> stepNames;
     bool fieldOutput = false;
+    bool perturbationFlag = false;
     bool directExplicitTime = false;
     std::string unsupportedExplicitFeature;
     bool hasConcentratedLoad = false;
@@ -264,18 +270,20 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                         result.error = lineMessage(lineNumber, "暂不支持该 *STATIC 选项");
                         return result;
                     }
-                    if (!step.perturbation)
+                    std::get<StaticStep>(step.parameters).perturbation = perturbationFlag;
+                    if (!perturbationFlag)
                         section = Section::StaticTime;
-                } else if (keyword == "*FREQUENCY" && step.perturbation) {
-                    step.type = AnalysisType::Frequency;
+                } else if (keyword == "*FREQUENCY" && perturbationFlag) {
+                    step.parameters.emplace<FrequencyStep>();
+                    section = Section::FrequencyData;
                     result.warnings.push_back(lineMessage(lineNumber, "已读取模态步 " + step.name + "，当前求解器暂不计算模态"));
                 } else if (keyword == "*DYNAMIC" && hasKeywordFlag(fields, "EXPLICIT")) {
                     directExplicitTime = hasKeywordFlag(fields, "DIRECT USER CONTROL");
-                    if (step.perturbation || fields.size() != (directExplicitTime ? 3u : 2u)) {
+                    if (perturbationFlag || fields.size() != (directExplicitTime ? 3u : 2u)) {
                         result.error = lineMessage(lineNumber, "当前仅支持小变形显式动力分析及 DIRECT USER CONTROL 步长选项");
                         return result;
                     }
-                    step.type = AnalysisType::ExplicitDynamics;
+                    step.parameters.emplace<ExplicitDynamicsStep>();
                     section = Section::ExplicitTime;
                 } else {
                     result.error = lineMessage(lineNumber, "不支持的分析过程：" + keyword);
@@ -297,7 +305,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     result.error = lineMessage(lineNumber, "分析步名称重复：" + step.name);
                     return result;
                 }
-                step.perturbation = hasKeywordFlag(fields, "PERTURBATION");
+                perturbationFlag = hasKeywordFlag(fields, "PERTURBATION");
                 if (hasKeywordFlag(fields, "NLGEOM") || toUpperAscii(keywordValue(fields, "NLGEOM")) == "YES")
                     result.warnings.push_back(lineMessage(lineNumber, "NLGEOM=YES 已忽略，按小变形处理"));
                 stepKeywords.emplace_back();
@@ -307,7 +315,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     result.error = lineMessage(lineNumber, "*END STEP 缺少对应的 *STEP");
                     return result;
                 }
-                if (model.steps.back().type == AnalysisType::ExplicitDynamics && !model.steps.back().explicitDynamics) {
+                if (model.steps.back().type() == AnalysisType::ExplicitDynamics && !stepKeywords.back().hasTimeData) {
                     result.error = lineMessage(stepLine, "*DYNAMIC, EXPLICIT 缺少总时间数据行");
                     return result;
                 }
@@ -352,7 +360,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     return result;
                 }
                 currentNodeSetName = nodeSetNames.try_emplace(toUpperAscii(currentNodeSetName), currentNodeSetName).first->second;
-                model.nodeSets.try_emplace(currentNodeSetName);
+                nodeSets.try_emplace(currentNodeSetName);
                 section = Section::NodeSet;
             } else if (keyword == "*SURFACE" && toUpperAscii(keywordValue(fields, "TYPE")) == "NODE") {
                 currentSurface = toUpperAscii(keywordValue(fields, "NAME"));
@@ -390,7 +398,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 const bool inStep = stepState == StepState::InStep;
                 if (stepState == StepState::Ended || fields.size() != 1u + !currentLoadAmplitude.empty() + !op.empty() ||
                     (!op.empty() && !inStep) || (inStep && !readOperation(fields, stepKeywords.back().replaceLoads)) ||
-                    (!currentLoadAmplitude.empty() && (!inStep || model.steps.back().type != AnalysisType::ExplicitDynamics))) {
+                    (!currentLoadAmplitude.empty() && (!inStep || model.steps.back().type() != AnalysisType::ExplicitDynamics))) {
                     result.error = lineMessage(lineNumber, "*CLOAD 支持一致的 OP=NEW/MOD，AMPLITUDE 仅用于显式动力步");
                     return result;
                 }
@@ -443,7 +451,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     (!frequency.empty() && !intervals.empty()) ||
                     (!frequency.empty() && (!parseId(frequency, value) || value < 0)) ||
                     (!intervals.empty() && (!parseId(intervals, value) || value <= 0 ||
-                                          model.steps.back().type != AnalysisType::ExplicitDynamics)) ||
+                                          model.steps.back().type() != AnalysisType::ExplicitDynamics)) ||
                     (!variable.empty() && variable != "PRESELECT" && variable != "ALL")) {
                     result.error = lineMessage(lineNumber, "每步支持一组全域 FIELD 输出（OP=NEW、FREQUENCY 或显式 NUMBER INTERVAL）");
                     return result;
@@ -483,22 +491,22 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     result.error = lineMessage(lineNumber, "*MATERIAL 缺少 NAME");
                     return result;
                 }
-                model.materials.push_back(std::move(material));
+                materials.push_back(std::move(material));
             } else if (keyword == "*ELASTIC") {
-                if (model.materials.empty()) {
+                if (materials.empty()) {
                     result.error = lineMessage(lineNumber, "*ELASTIC 前缺少 *MATERIAL");
                     return result;
                 }
                 section = Section::Elastic;
             } else if (keyword == "*PLASTIC") {
-                if (model.materials.empty() || fields.size() != 1 || model.materials.back().plasticity) {
+                if (materials.empty() || fields.size() != 1 || materials.back().plasticity) {
                     result.error = lineMessage(lineNumber, "*PLASTIC仅支持默认各向同性硬化,且每种材料只定义一次");
                     return result;
                 }
-                model.materials.back().plasticity = MisesPlasticityData{};
+                materials.back().plasticity = MisesPlasticityData{};
                 section = Section::Plastic;
             } else if (keyword == "*DENSITY") {
-                if (model.materials.empty() || fields.size() != 1) {
+                if (materials.empty() || fields.size() != 1) {
                     result.error = lineMessage(lineNumber, "*DENSITY 需要所属的 *MATERIAL，且仅支持常量密度");
                     return result;
                 }
@@ -537,12 +545,12 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 element.nodeIds.push_back(nodeId);
             }
             if (!currentElementSet.empty())
-                model.elemSets[currentElementSet].push_back(element.id);
+                elemSets[currentElementSet].push_back(element.id);
             model.mesh.elements.push_back(std::move(element));
         } else if (section == Section::NodeSet) {
             if (parts.back().empty())
                 parts.pop_back();
-            std::vector<MeshId> &nodeIds = model.nodeSets.at(currentNodeSetName);
+            std::vector<MeshId> &nodeIds = nodeSets.at(currentNodeSetName);
             for (const std::string &field : parts) {
                 MeshId nodeId{};
                 if (!parseId(field, nodeId)) {
@@ -626,12 +634,12 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 result.error = lineMessage(lineNumber, "*ELASTIC 需要有限的 E 和泊松比");
                 return result;
             }
-            model.materials.back().elastic = elastic;
+            materials.back().elastic = elastic;
         } else if (section == Section::Plastic) {
             while (!parts.empty() && parts.back().empty())
                 parts.pop_back();
             PlasticHardeningPoint point;
-            auto &curve = model.materials.back().plasticity->hardeningCurve;
+            auto &curve = materials.back().plasticity->hardeningCurve;
             if (parts.size() != 2 || !parseDouble(parts[0], point.yieldStress) ||
                 !parseDouble(parts[1], point.equivalentPlasticStrain) || point.yieldStress <= 0.0 ||
                 (curve.empty() ? point.equivalentPlasticStrain != 0.0
@@ -646,33 +654,38 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             while (!parts.empty() && parts.back().empty())
                 parts.pop_back();
             double density{};
-            auto &materialDensity = model.materials.back().density;
+            auto &materialDensity = materials.back().density;
             if (materialDensity || parts.size() != 1 || !parseDouble(parts[0], density) || density <= 0.0) {
                 result.error = lineMessage(lineNumber, "每种材料的 *DENSITY 需要一条有限正密度数据");
                 return result;
             }
             materialDensity = density;
+        } else if (section == Section::FrequencyData) {
+            MeshId modeCount{};
+            if (parseId(parts.front(), modeCount) && modeCount > 0)
+                std::get<FrequencyStep>(model.steps.back().parameters).modeCount = static_cast<std::size_t>(modeCount);
+            section = Section::None;
         } else if (section == Section::ExplicitTime) {
             while (!parts.empty() && parts.back().empty())
                 parts.pop_back();
             double duration{};
             double increment{};
             auto &step = model.steps.back();
-            if (step.explicitDynamics || parts.size() != 2 || !parseDouble(parts[1], duration) || duration <= 0.0 ||
+            if (stepKeywords.back().hasTimeData || parts.size() != 2 || !parseDouble(parts[1], duration) || duration <= 0.0 ||
                 (directExplicitTime ? (!parseDouble(parts[0], increment) || increment <= 0.0) : !parts[0].empty())) {
                 result.error = lineMessage(lineNumber,
                                            "*DYNAMIC, EXPLICIT 需要正的总时间。首列在 DIRECT USER CONTROL 下填写正步长，其余情况留空");
                 return result;
             }
             step.duration = duration;
-            auto &parameters = step.explicitDynamics.emplace();
+            stepKeywords.back().hasTimeData = true;
             if (directExplicitTime)
-                parameters.timeIncrement = increment;
+                std::get<ExplicitDynamicsStep>(step.parameters).timeIncrement = increment;
         } else if (section == Section::StaticTime) {
             auto &step = model.steps.back();
             auto &stepData = stepKeywords.back();
             double initial{}, minimum{}, maximum{};
-            if (stepData.staticTime || parts.size() > 4 ||
+            if (stepData.hasTimeData || parts.size() > 4 ||
                 (!parts[0].empty() && (!parseDouble(parts[0], initial) || initial <= 0.0)) ||
                 (parts.size() > 1 && !parts[1].empty() && (!parseDouble(parts[1], step.duration) || step.duration <= 0.0)) ||
                 (parts.size() > 2 && !parts[2].empty() && (!parseDouble(parts[2], minimum) || minimum <= 0.0)) ||
@@ -680,13 +693,14 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 result.error = lineMessage(lineNumber, "*STATIC 需要有效的初始增量、步时长、最小和最大增量");
                 return result;
             }
-            stepData.staticTime = true;
+            stepData.hasTimeData = true;
+            auto &parameters = std::get<StaticStep>(step.parameters);
             if (initial > 0.0)
-                step.initialIncrement = initial;
+                parameters.initialIncrement = initial;
             if (minimum > 0.0)
-                step.minimumIncrement = minimum;
+                parameters.minimumIncrement = minimum;
             if (maximum > 0.0)
-                step.maximumIncrement = maximum;
+                parameters.maximumIncrement = maximum;
         }
     }
     if (input.bad() || !input.eof()) {
@@ -704,7 +718,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         return result;
     }
     const bool hasExplicit = std::any_of(model.steps.begin(), model.steps.end(),
-                                        [](const AnalysisStep &step) { return step.type == AnalysisType::ExplicitDynamics; });
+                                        [](const AnalysisStep &step) { return step.type() == AnalysisType::ExplicitDynamics; });
     if (hasExplicit && !unsupportedExplicitFeature.empty()) {
         result.error = unsupportedExplicitFeature;
         return result;
@@ -761,7 +775,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 setName = nodeSetNames.find(lookup);
             }
         }
-        if (setName == nodeSetNames.end() || model.nodeSets.at(setName->second).empty()) {
+        if (setName == nodeSetNames.end() || nodeSets.at(setName->second).empty()) {
             result.error = conditionName + "引用的节点集不存在或为空：" + name;
             return false;
         }
@@ -779,7 +793,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         if (!validateTarget(definition.reference, "*COUPLING 参考点"))
             return result;
         std::unordered_set<MeshId> reference;
-        forEachTargetNode(model.nodeSets, definition.reference, [&](MeshId id) { reference.insert(id); });
+        forEachTargetNode(nodeSets, definition.reference, [&](MeshId id) { reference.insert(id); });
         if (reference.size() != 1 || !couplingReferences.insert(*reference.begin()).second) {
             result.error = lineMessage(definition.line, "每个运动耦合需要一个独立的参考点");
             return result;
@@ -793,7 +807,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         for (auto &target : surface->second) {
             if (!validateTarget(target, "*SURFACE"))
                 return result;
-            forEachTargetNode(model.nodeSets, target, [&](MeshId id) { coupling.surfaceNodes.push_back(id); });
+            forEachTargetNode(nodeSets, target, [&](MeshId id) { coupling.surfaceNodes.push_back(id); });
         }
         std::sort(coupling.surfaceNodes.begin(), coupling.surfaceNodes.end());
         coupling.surfaceNodes.erase(std::unique(coupling.surfaceNodes.begin(), coupling.surfaceNodes.end()), coupling.surfaceNodes.end());
@@ -818,7 +832,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 return false;
             if (load.degreeOfFreedom > NodalBoundary::translationDofCount) {
                 bool reference = true;
-                forEachTargetNode(model.nodeSets, load.target, [&](MeshId id) { reference = reference && couplingReferences.count(id); });
+                forEachTargetNode(nodeSets, load.target, [&](MeshId id) { reference = reference && couplingReferences.count(id); });
                 if (!reference) {
                     result.error = "*CLOAD 的转动自由度 4–6 只适用于运动耦合参考点";
                     return false;
@@ -836,7 +850,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             if (!validateTarget(boundary.target, "边界条件"))
                 return false;
             if (!couplingReferences.empty() && boundary.degreeOfFreedom > NodalBoundary::translationDofCount) {
-                forEachTargetNode(model.nodeSets, boundary.target, [&](MeshId id) {
+                forEachTargetNode(nodeSets, boundary.target, [&](MeshId id) {
                     ignoredSolidRotation = ignoredSolidRotation || couplingReferences.count(id) == 0;
                 });
             }
@@ -853,22 +867,23 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         if (!validateConditions(step.loads, step.boundaries))
             return result;
         const auto &previous = general ? *general : initialConditions;
-        if (!step.perturbation)
+        const bool isPerturbation = step.isPerturbation();
+        if (!isPerturbation)
             inheritConditions(step.loads, previous.loads, keywords.replaceLoads.value_or(false));
         // 扰动荷载单独定义，约束位置沿用基准状态，约束值表示相对基准的位移变化。
         const auto localBoundaryCount = step.boundaries.size();
         inheritConditions(step.boundaries, previous.boundaries, keywords.replaceBoundaries.value_or(false));
-        if (step.perturbation)
+        if (isPerturbation)
             for (std::size_t j = localBoundaryCount; j < step.boundaries.size(); ++j)
                 step.boundaries[j].displacement = 0.0;
-        const auto *previousOutput = step.perturbation ? perturbation : general;
+        const auto *previousOutput = isPerturbation ? perturbation : general;
         if (!keywords.fieldOutput) {
             if (keywords.clearsFieldOutput)
                 step.output.fields = {};
             else if (previousOutput)
                 step.output = previousOutput->output;
         }
-        if (step.perturbation) {
+        if (isPerturbation) {
             perturbation = &step;
         } else {
             general = &step;
@@ -882,7 +897,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     if (ignoredSolidRotation)
         result.warnings.push_back("普通实体节点的转动约束仅供显示，运动耦合参考点的转动约束参与计算");
     std::unordered_map<std::string, std::string> materialNames;
-    for (const MaterialData &material : model.materials) {
+    for (const MaterialData &material : materials) {
         if (material.plasticity && material.plasticity->hardeningCurve.empty()) {
             result.error = "塑性材料缺少硬化曲线: " + material.name;
             return result;
@@ -893,8 +908,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         }
     }
     for (const SectionAssignment &assignment : sectionAssignments) {
-        const auto set = model.elemSets.find(toUpperAscii(assignment.setName));
-        if (set == model.elemSets.end() || set->second.empty()) {
+        const auto set = elemSets.find(toUpperAscii(assignment.setName));
+        if (set == elemSets.end() || set->second.empty()) {
             result.error = lineMessage(assignment.lineNumber, "单元集不存在或为空：" + assignment.setName);
             return result;
         }
@@ -904,8 +919,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             return result;
         }
         for (MeshId elementId : set->second) {
-            const auto inserted = model.materialNameByElementId.emplace(elementId, material->second);
-            if (!inserted.second && inserted.first->second != material->second) {
+            if (!model.materialDatabase.assignMaterial(elementId, material->second)) {
                 result.error = lineMessage(assignment.lineNumber, "单元 " + std::to_string(elementId) + " 被分配了不同的材料");
                 return result;
             }

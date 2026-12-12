@@ -2,14 +2,12 @@
 
 #include "MeshData.h"
 
-#include <map>
 #include <stdexcept>
 #include <string>
 #include <variant>
 
+/// @brief 节点作用对象, 可以是单节点(MeshId)或节点集(字符串)
 using NodeTarget = std::variant<std::string, MeshId>;
-
-using NodeSets = std::map<std::string, std::vector<MeshId>>;
 
 template <typename Apply> void forEachTargetNode(const NodeSets &nodeSets, const NodeTarget &target, Apply apply) {
     if (const auto *nodeId = std::get_if<MeshId>(&target)) {

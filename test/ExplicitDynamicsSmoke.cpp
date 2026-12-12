@@ -68,15 +68,14 @@ void checkSmoothLoading() {
 void checkElementAssembly() {
     FEModel model;
     auto &step = model.steps.emplace_back();
-    step.type = AnalysisType::ExplicitDynamics;
+    auto &dynamics = step.parameters.emplace<ExplicitDynamicsStep>();
     step.duration = 0.001;
-    step.explicitDynamics.emplace();
     model.mesh.nodes = {{30, {0.0, 0.0, 0.0}}, {10, {1.0, 0.0, 0.0}}, {90, {1.0, 1.0, 0.0}}, {70, {0.0, 1.0, 0.0}},
                         {80, {0.0, 0.0, 1.0}}, {20, {1.0, 0.0, 1.0}}, {50, {1.0, 1.0, 1.3}}, {40, {0.0, 1.0, 1.0}}};
     model.mesh.elements.push_back({12, {30, 10, 90, 70, 80, 20, 50, 40}, CellTopology::HEXAHEDRON, ElementFormulation::C3D8});
     constexpr double density = 6.0;
-    model.materials.push_back({"Solid", IsotropicElasticData{100.0, 0.25}, std::nullopt, density});
-    model.materialNameByElementId.emplace(12, "Solid");
+    model.materialDatabase.materials.push_back({"Solid", IsotropicElasticData{100.0, 0.25}, std::nullopt, density});
+    model.materialDatabase.assignMaterial(12, "Solid");
     for (const auto &node : model.mesh.nodes) {
         for (int dof = 1; dof <= 3; ++dof)
             step.boundaries.push_back({node.id, dof, 0.001 * node.id * dof});
@@ -94,9 +93,8 @@ void checkElementAssembly() {
     if (std::abs(problem.lumpedMass[0] - problem.lumpedMass[18]) < 1e-6)
         throw std::runtime_error("Distorted element nodal masses were unexpectedly uniform");
 
-    const auto result = ExplicitDynamicsSolver{}.solve(problem, step.duration, step.explicitDynamics->timeIncrement);
-    step.type = AnalysisType::Static;
-    step.explicitDynamics.reset();
+    const auto result = ExplicitDynamicsSolver{}.solve(problem, step.duration, dynamics.timeIncrement);
+    step.parameters = StaticStep{};
     const auto linearSystem = AnalysisProblemBuilder(model).buildLinearStaticSystem(linalg::MatrixStorage::Dense);
     const auto &stiffness = std::get<linalg::MatrixX>(linearSystem.originalCoefficientMatrix);
     for (std::size_t i = 0; i < result.reactions.size(); ++i) {
@@ -112,13 +110,14 @@ void checkJob(const char *path) {
     if (!read.success())
         throw std::runtime_error(read.error);
     const auto &model = read.model;
-    if (model.steps.size() != 1 || model.steps.front().type != AnalysisType::ExplicitDynamics ||
-        !model.steps.front().explicitDynamics || model.materials.size() != 2 ||
-        model.materials[0].density != 7800.0 || model.materials[1].density != 7800.0)
+    const auto &materials = model.materialDatabase.materials;
+    if (model.steps.size() != 1 || model.steps.front().type() != AnalysisType::ExplicitDynamics ||
+        materials.size() != 2 || materials[0].density != 7800.0 || materials[1].density != 7800.0)
         throw std::runtime_error("Unexpected explicit step or material density in job1");
     const auto &step = model.steps.front();
+    const auto &dynamics = std::get<ExplicitDynamicsStep>(step.parameters);
     const auto &loads = step.loads;
-    if (loads.size() != 1 || loads[0].amplitudeName != "QUASISTATICRAMP" || step.explicitDynamics->timeIncrement)
+    if (loads.size() != 1 || loads[0].amplitudeName != "QUASISTATICRAMP" || dynamics.timeIncrement)
         throw std::runtime_error("Unexpected smooth load or time increment in job1");
     const auto &amplitude = model.smoothStepAmplitudes.at(loads[0].amplitudeName);
     if (amplitude.size() != 2 || amplitude.front().time != 0.0 || amplitude.front().value != 0.0 ||
@@ -130,7 +129,7 @@ void checkJob(const char *path) {
     if (problem.elements.size() != 625 || problem.lumpedMass.size() != 2808 || problem.timeDependentLoads.size() != 1)
         throw std::runtime_error("Unexpected explicit problem dimensions in job1");
     const ExplicitDynamicsSolver solver;
-    const auto result = solver.solve(problem, step.duration, step.explicitDynamics->timeIncrement, 120);
+    const auto result = solver.solve(problem, step.duration, dynamics.timeIncrement, 120);
     expectNear(result.time, step.duration, 0.0, "job1 final time");
     if (result.frames.size() != 121 || result.frames.front().time != 0.0 || result.frames.back().time != step.duration ||
         result.frames.back().displacements != result.displacements)
@@ -153,15 +152,14 @@ void checkJob(const char *path) {
         if (result.frames[i].time <= result.frames[i - 1].time)
             throw std::runtime_error("job1 history frame times must be strictly increasing");
     }
-    for (const auto nodeId : model.nodeSets.at("nSet-2")) {
+    for (const auto nodeId : model.mesh.nodeSets.at("nSet-2")) {
         for (int direction = 1; direction <= 3; ++direction)
             expectNear(result.displacements[builder.globalDofIndex(nodeId, direction)], 0.0, 0.0, "Fixed support");
     }
     const auto dof = builder.globalDofIndex(936, 2);
 
     auto staticModel = model;
-    staticModel.steps.front().type = AnalysisType::Static;
-    staticModel.steps.front().explicitDynamics.reset();
+    staticModel.steps.front().parameters = StaticStep{};
     staticModel.steps.front().loads[0].amplitudeName.clear();
     const auto staticSystem = AnalysisProblemBuilder(staticModel).buildLinearStaticSystem();
     LinearStaticSolver staticSolver;
