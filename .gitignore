@@ -3,3 +3,4 @@ vs/*
 # .vscode/*
 /abaqus/**/*.csv
 /abaqus/**/*.results
+/notes/
