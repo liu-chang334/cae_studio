@@ -73,8 +73,8 @@ int main(int argc, char *argv[]) {
         }
 
         LinearStaticSolver penaltySolver;
-        const auto &penaltySolution = penaltySolver.solve(
-            smallSystem, LinearStaticAlgorithm::Cholesky, LinearStaticConstraintMethod::Penalty);
+        const auto &penaltySolution =
+            penaltySolver.solve(smallSystem, LinearStaticAlgorithm::Cholesky, LinearStaticConstraintMethod::Penalty);
         constexpr double penaltyTolerance = 1e-7;
         for (std::size_t dof = 0; dof < u.size(); ++dof) {
             if (!(std::abs(penaltySolution.displacements[dof] - u[dof]) < penaltyTolerance &&
@@ -121,7 +121,7 @@ int main(int argc, char *argv[]) {
             result.model.steps.front().loads.size() != 1 || result.model.steps.front().boundaries.size() != 3)
             throw std::runtime_error("Unexpected analysis type, concentrated loads or expanded boundaries");
 
-        const auto &database = result.model.materialDatabase;
+        const auto &database = result.model.matDatabase;
         if (result.model.mesh.elemSets.at("ESET-1").size() != 300 || database.materialNameFor(300) != "Mat-1" ||
             database.materialNameFor(301) != "Mat-2")
             throw std::runtime_error("Element sets and material assignments do not agree");
@@ -176,7 +176,7 @@ int main(int argc, char *argv[]) {
         for (const auto method : {LinearStaticConstraintMethod::Reduction, LinearStaticConstraintMethod::Penalty}) {
             const auto &jobSolution = jobSolver.solve(system, LinearStaticAlgorithm::Cholesky, method);
             const auto &pcg = pcgSolver.solve(system, LinearStaticAlgorithm::Cholesky, method, {true, true, false, false},
-                                             linalg::SparseSolverMethod::NativePcg);
+                                              linalg::SparseSolverMethod::NativePcg);
             double reactionY = 0.0;
             for (std::size_t dof = 1; dof < forces.size(); dof += 3)
                 reactionY += jobSolution.reactions[dof];

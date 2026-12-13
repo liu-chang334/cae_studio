@@ -51,11 +51,10 @@ void checkTimeIntegration() {
 }
 
 void checkSmoothLoading() {
-    const ExplicitDynamicsProblem problem{{2.0, 0.0}, {4.0, 1.0}, {std::nullopt, 0.0}, {},
-                                          {{{{0.2, 0.0}, {0.6, 1.0}, {1.0, 0.25}}, {6.0, 3.0}}}};
+    const ExplicitDynamicsProblem problem{
+        {2.0, 0.0}, {4.0, 1.0}, {std::nullopt, 0.0}, {}, {{{{0.2, 0.0}, {0.6, 1.0}, {1.0, 0.25}}, {6.0, 3.0}}}};
     const ExplicitDynamicsSolver solver;
-    for (const auto &[time, amplitude] : SmoothStepAmplitude{{0.1, 0.0}, {0.3, 0.103515625}, {0.6, 1.0},
-                                                           {0.8, 0.625}, {1.2, 0.25}}) {
+    for (const auto &[time, amplitude] : SmoothStepAmplitude{{0.1, 0.0}, {0.3, 0.103515625}, {0.6, 1.0}, {0.8, 0.625}, {1.2, 0.25}}) {
         const auto result = solver.solve(problem, time, time);
         const double finalAcceleration = 2.0 + 3.0 * amplitude;
         expectNear(result.accelerations[0], finalAcceleration, 1e-12, "Acceleration at current load amplitude");
@@ -74,8 +73,8 @@ void checkElementAssembly() {
                         {80, {0.0, 0.0, 1.0}}, {20, {1.0, 0.0, 1.0}}, {50, {1.0, 1.0, 1.3}}, {40, {0.0, 1.0, 1.0}}};
     model.mesh.elements.push_back({12, {30, 10, 90, 70, 80, 20, 50, 40}, CellTopology::HEXAHEDRON, ElementFormulation::C3D8});
     constexpr double density = 6.0;
-    model.materialDatabase.materials.push_back({"Solid", IsotropicElasticData{100.0, 0.25}, std::nullopt, density});
-    model.materialDatabase.assignMaterial(12, "Solid");
+    model.matDatabase.materials.push_back({"Solid", IsotropicElasticData{100.0, 0.25}, std::nullopt, density});
+    model.matDatabase.assignMaterial(12, "Solid");
     for (const auto &node : model.mesh.nodes) {
         for (int dof = 1; dof <= 3; ++dof)
             step.boundaries.push_back({node.id, dof, 0.001 * node.id * dof});
@@ -110,16 +109,16 @@ void checkJob(const char *path) {
     if (!read.success())
         throw std::runtime_error(read.error);
     const auto &model = read.model;
-    const auto &materials = model.materialDatabase.materials;
-    if (model.steps.size() != 1 || model.steps.front().type() != AnalysisType::ExplicitDynamics ||
-        materials.size() != 2 || materials[0].density != 7800.0 || materials[1].density != 7800.0)
+    const auto &materials = model.matDatabase.materials;
+    if (model.steps.size() != 1 || model.steps.front().type() != AnalysisType::ExplicitDynamics || materials.size() != 2 ||
+        materials[0].density != 7800.0 || materials[1].density != 7800.0)
         throw std::runtime_error("Unexpected explicit step or material density in job1");
     const auto &step = model.steps.front();
     const auto &dynamics = std::get<ExplicitDynamicsStep>(step.parameters);
     const auto &loads = step.loads;
     if (loads.size() != 1 || loads[0].amplitudeName != "QUASISTATICRAMP" || dynamics.timeIncrement)
         throw std::runtime_error("Unexpected smooth load or time increment in job1");
-    const auto &amplitude = model.smoothStepAmplitudes.at(loads[0].amplitudeName);
+    const auto &amplitude = model.amplitudes.at(loads[0].amplitudeName);
     if (amplitude.size() != 2 || amplitude.front().time != 0.0 || amplitude.front().value != 0.0 ||
         amplitude.back().time != step.duration || amplitude.back().value != 1.0)
         throw std::runtime_error("job1 smooth loading must ramp from zero to the full load over the step");

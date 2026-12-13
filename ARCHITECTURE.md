@@ -1,14 +1,18 @@
-# CAEStudio ÏîÄ¿½á¹¹
-- [1. ºóÌ¨Çó½â-\>½á¹û³Ö¾Ã»¯](#1-ºóÌ¨Çó½â-½á¹û³Ö¾Ã»¯)
-  - [1.1. Ê±ĞòÍ¼](#11-Ê±ĞòÍ¼)
-  - [1.2. ´´½¨ºóÌ¨ÈÎÎñºËĞÄ´úÂë](#12-´´½¨ºóÌ¨ÈÎÎñºËĞÄ´úÂë)
-- [2. ½á¹û·´ĞòÁĞ»¯-\>ÏÔÊ¾ÔÆÍ¼](#2-½á¹û·´ĞòÁĞ»¯-ÏÔÊ¾ÔÆÍ¼)
-  - [2.1. Ê±ĞòÍ¼](#21-Ê±ĞòÍ¼)
-  - [2.2. ½á¹û·´ĞòÁĞ»¯ºËĞÄ´úÂë](#22-½á¹û·´ĞòÁĞ»¯ºËĞÄ´úÂë)
-- [Êı¾İ×éÖ¯¹ØÏµÍ¼](#Êı¾İ×éÖ¯¹ØÏµÍ¼)
+# CAEStudio é¡¹ç›®ç»“æ„
+- [1. åå°æ±‚è§£-\>ç»“æœæŒä¹…åŒ–](#1-åå°æ±‚è§£-ç»“æœæŒä¹…åŒ–)
+  - [1.1. æ—¶åºå›¾](#11-æ—¶åºå›¾)
+  - [1.2. åˆ›å»ºåå°ä»»åŠ¡æ ¸å¿ƒä»£ç ](#12-åˆ›å»ºåå°ä»»åŠ¡æ ¸å¿ƒä»£ç )
+- [2. ç»“æœååºåˆ—åŒ–-\>æ˜¾ç¤ºäº‘å›¾](#2-ç»“æœååºåˆ—åŒ–-æ˜¾ç¤ºäº‘å›¾)
+  - [2.1. æ—¶åºå›¾](#21-æ—¶åºå›¾)
+  - [2.2. ç»“æœååºåˆ—åŒ–æ ¸å¿ƒä»£ç ](#22-ç»“æœååºåˆ—åŒ–æ ¸å¿ƒä»£ç )
+- [3. æ•°æ®ç»„ç»‡å…³ç³»å›¾](#3-æ•°æ®ç»„ç»‡å…³ç³»å›¾)
+- [4. æ±‚è§£æµç¨‹](#4-æ±‚è§£æµç¨‹)
+  - [4.1. å…¥å£ä¸åˆ†ææ­¥åˆ†æ´¾](#41-å…¥å£ä¸åˆ†ææ­¥åˆ†æ´¾)
+  - [4.2. é™åŠ›åˆ†æ](#42-é™åŠ›åˆ†æ)
+  - [4.3. æ˜¾å¼åŠ¨åŠ›åˆ†æ](#43-æ˜¾å¼åŠ¨åŠ›åˆ†æ)
 
-## 1. ºóÌ¨Çó½â->½á¹û³Ö¾Ã»¯
-### 1.1. Ê±ĞòÍ¼
+## 1. åå°æ±‚è§£->ç»“æœæŒä¹…åŒ–
+### 1.1. æ—¶åºå›¾
 
 ```mermaid
 ---
@@ -18,40 +22,40 @@ config:
 ---
 sequenceDiagram
     actor U as user
-    participant UI as UI½çÃæ<br/>mainWindow
-    participant W as ºóÌ¨ÈÎÎñ
-    participant S as Çó½â
-    participant IO as ½á¹û³Ö¾Ã»¯
-    U->>UI: Çó½â<br/>µ÷MainWindow::onSolve()
-    UI-)W: ºóÌ¨ÈÎÎñ<br/>µ÷QtConcurrent::run()
-    W->>S: µ÷solveSteps(model, ...)
-    S-->>W: ·µ»Ø½á¹ûsteps
-    W->>IO: µ÷StepResultIO::save(outputPath,...)
-    IO-->>W: ±£´æ³É¹¦·µ»Øtrue
-    W--)UI: ºóÌ¨ÈÎÎñ½áÊø,Í¨Öª½çÃæ
+    participant UI as UIç•Œé¢<br/>mainWindow
+    participant W as åå°ä»»åŠ¡
+    participant S as æ±‚è§£
+    participant IO as ç»“æœæŒä¹…åŒ–
+    U->>UI: æ±‚è§£<br/>è°ƒMainWindow::onSolve()
+    UI-)W: åå°ä»»åŠ¡<br/>è°ƒQtConcurrent::run()
+    W->>S: è°ƒsolveSteps(model, ...)
+    S-->>W: è¿”å›ç»“æœsteps
+    W->>IO: è°ƒStepResultIO::save(outputPath,...)
+    IO-->>W: ä¿å­˜æˆåŠŸè¿”å›true
+    W--)UI: åå°ä»»åŠ¡ç»“æŸ,é€šçŸ¥ç•Œé¢
 ```
 
-### 1.2. ´´½¨ºóÌ¨ÈÎÎñºËĞÄ´úÂë
+### 1.2. åˆ›å»ºåå°ä»»åŠ¡æ ¸å¿ƒä»£ç 
 
-µÇ¼ÇÍê³É»Øµ÷ ¡ú Ìá½»ºóÌ¨ÈÎÎñ ¡ú ¼àÊÓÈÎÎñ×´Ì¬:
+ç™»è®°å®Œæˆå›è°ƒ â†’ æäº¤åå°ä»»åŠ¡ â†’ ç›‘è§†ä»»åŠ¡çŠ¶æ€:
 ```cpp
-    // ÊµÀı»¯¼àÊÓÆ÷
+    // å®ä¾‹åŒ–ç›‘è§†å™¨
     auto *watcher = new QFutureWatcher<QString>(this);
-    // µÇ¼Ç»Øµ÷,µ±watcher·¢³öfinishedĞÅºÅÊ±,Ö´ĞĞ»Øµ÷º¯Êı(lambda)
+    // ç™»è®°å›è°ƒ,å½“watcherå‘å‡ºfinishedä¿¡å·æ—¶,æ‰§è¡Œå›è°ƒå‡½æ•°(lambda)
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
-        const auto error = watcher->result();  // È¡³öºóÌ¨ÈÎÎñ·µ»ØµÄ×Ö·û´®
+        const auto error = watcher->result();  // å–å‡ºåå°ä»»åŠ¡è¿”å›çš„å­—ç¬¦ä¸²
         watcher->deleteLater();
-        // ¸üĞÂ½çÃæºÍÈÕÖ¾
+        // æ›´æ–°ç•Œé¢å’Œæ—¥å¿—
         solving_ = false;
         updateActionStates();
         if (error.isEmpty())
-            appendLog(tr("·ÖÎö²½½á¹ûÒÑ±£´æµ½ %1").arg(resultFilePath_));
+            appendLog(tr("åˆ†ææ­¥ç»“æœå·²ä¿å­˜åˆ° %1").arg(resultFilePath_));
         else
             appendLog(error);
     });
 
-    // QtConcurrent::run()´´½¨ºóÌ¨ÈÎÎñ,½«lambdaÌá½»¸øÏß³Ì³Ø
-    // setFuture()ÈÃ¼àÊÓÆ÷¸ú×ÙÈÎÎñ
+    // QtConcurrent::run()åˆ›å»ºåå°ä»»åŠ¡,å°†lambdaæäº¤ç»™çº¿ç¨‹æ± 
+    // setFuture()è®©ç›‘è§†å™¨è·Ÿè¸ªä»»åŠ¡
     watcher->setFuture(QtConcurrent::run([model = currentModel_, outputPath = resultFilePath_, inputHash = inputFingerprint_,
                                           constraintMethod, matrixStorage, sparseMethod]() -> QString {
         try {
@@ -64,96 +68,96 @@ sequenceDiagram
             return QString::fromUtf8(error.what());
         }
     }));
-    // µÈºóÌ¨lambda·µ»Øºó,watcher·¢³öfinishedĞÅºÅ
-    // QtÔÚ½çÃæÏß³ÌÖ´ĞĞÍê³É»Øµ÷
+    // ç­‰åå°lambdaè¿”å›å,watcherå‘å‡ºfinishedä¿¡å·
+    // Qtåœ¨ç•Œé¢çº¿ç¨‹æ‰§è¡Œå®Œæˆå›è°ƒ
 ```
 
-## 2. ½á¹û·´ĞòÁĞ»¯->ÏÔÊ¾ÔÆÍ¼
-### 2.1. Ê±ĞòÍ¼
+## 2. ç»“æœååºåˆ—åŒ–->æ˜¾ç¤ºäº‘å›¾
+### 2.1. æ—¶åºå›¾
 
 ```mermaid
 sequenceDiagram
     actor U as user
-    participant UI as UI½çÃæ<br/>mainWindow
-    participant IO as ½á¹ûÎÄ¼ş¶ÁĞ´<br/>StepResultIO
-    participant B as ½á¹ûÍø¸ñ¸üĞÂ<br/>vtkBuilder
-    participant V as Íø¸ñÊÓ¿Ú<br/>MeshViewport
-    U->>UI: ²é¿´½á¹û<br/>MainWindow::showResultOptions()
-    UI->>UI: ÇĞ»»µ½ºó´¦Àí¹¤×÷Çø<br/>switchWorkspace(Workspace::Postprocess)
-    UI->>UI: ¼ÓÔØÒÑ±£´æµÄ½á¹û<br/>loadSavedResults()
-    UI->>IO: ¶ÁÈ¡²¢·´ĞòÁĞ»¯½á¹û<br/>StepResultIO::load(resultFilePath_, ...)
-    IO-->>UI: ·µ»Ø¸÷·ÖÎö²½½á¹û,´æÈë resultSteps_
-    UI->>UI: ×¼±¸ÏÔÊ¾ËùÑ¡·ÖÎö²½<br/>showResultStep()
-    UI->>UI: ¸üĞÂµ±Ç°½á¹ûÖ¡<br/>showResultFrame(frameCount - 1)
-    UI->>B: ½«µ±Ç°Ö¡µÄ¸÷Àà½á¹ûĞ´Èë½á¹ûÍø¸ñ
-    UI->>V: °Ñ½á¹ûÍø¸ñ½»¸øÊÓ¿Ú<br/>setMesh(resultGrid_, false, false)
-    UI->>UI: ¶ÁÈ¡µ±Ç°Ñ¡ÖĞµÄ½á¹û·ÖÁ¿<br/>updateResultDisplay()
-    UI->>V: ÏÔÊ¾ËùÑ¡·ÖÁ¿µÄÔÆÍ¼<br/>setContour(...)
+    participant UI as UIç•Œé¢<br/>mainWindow
+    participant IO as ç»“æœæ–‡ä»¶è¯»å†™<br/>StepResultIO
+    participant B as ç»“æœç½‘æ ¼æ›´æ–°<br/>vtkBuilder
+    participant V as ç½‘æ ¼è§†å£<br/>MeshViewport
+    U->>UI: æŸ¥çœ‹ç»“æœ<br/>MainWindow::showResultOptions()
+    UI->>UI: åˆ‡æ¢åˆ°åå¤„ç†å·¥ä½œåŒº<br/>switchWorkspace(Workspace::Postprocess)
+    UI->>UI: åŠ è½½å·²ä¿å­˜çš„ç»“æœ<br/>loadSavedResults()
+    UI->>IO: è¯»å–å¹¶ååºåˆ—åŒ–ç»“æœ<br/>StepResultIO::load(resultFilePath_, ...)
+    IO-->>UI: è¿”å›å„åˆ†ææ­¥ç»“æœ,å­˜å…¥ resultSteps_
+    UI->>UI: å‡†å¤‡æ˜¾ç¤ºæ‰€é€‰åˆ†ææ­¥<br/>showResultStep()
+    UI->>UI: æ›´æ–°å½“å‰ç»“æœå¸§<br/>showResultFrame(frameCount - 1)
+    UI->>B: å°†å½“å‰å¸§çš„å„ç±»ç»“æœå†™å…¥ç»“æœç½‘æ ¼
+    UI->>V: æŠŠç»“æœç½‘æ ¼äº¤ç»™è§†å£<br/>setMesh(resultGrid_, false, false)
+    UI->>UI: è¯»å–å½“å‰é€‰ä¸­çš„ç»“æœåˆ†é‡<br/>updateResultDisplay()
+    UI->>V: æ˜¾ç¤ºæ‰€é€‰åˆ†é‡çš„äº‘å›¾<br/>setContour(...)
 ```
 
-### 2.2. ½á¹û·´ĞòÁĞ»¯ºËĞÄ´úÂë
+### 2.2. ç»“æœååºåˆ—åŒ–æ ¸å¿ƒä»£ç 
 
 ```cpp
 std::vector<StepResult> StepResultIO::load(const QString &path, ...) {
-    QFile file(path);  // ´´½¨ÎÄ¼ş¶ÔÏó, ¹ØÁªÂ·¾¶
-    QDataStream in(&file); // ´´½¨¶ş½øÖÆÊı¾İÁ÷¶ÔÏó
-    quint64 nodes{}, elements{}; // ½Úµã×ÜÊı,µ¥Ôª×ÜÊı
-    quint32 count{}; // ·ÖÎö²½×ÜÊı
-    in >> nodes >> elements >> count; // ÒÀ´Î¶ÁÈ¡½Úµã×ÜÊı,µ¥Ôª×ÜÊı,·ÖÎö²½×ÜÊı
+    QFile file(path);  // åˆ›å»ºæ–‡ä»¶å¯¹è±¡, å…³è”è·¯å¾„
+    QDataStream in(&file); // åˆ›å»ºäºŒè¿›åˆ¶æ•°æ®æµå¯¹è±¡
+    quint64 nodes{}, elements{}; // èŠ‚ç‚¹æ€»æ•°,å•å…ƒæ€»æ•°
+    quint32 count{}; // åˆ†ææ­¥æ€»æ•°
+    in >> nodes >> elements >> count; // ä¾æ¬¡è¯»å–èŠ‚ç‚¹æ€»æ•°,å•å…ƒæ€»æ•°,åˆ†ææ­¥æ€»æ•°
     
-    /// ¶¨Òålambda: ¶ÁÈ¡Ö¸¶¨ÊıÁ¿µÄdoubleÖµ,²¢Ğ´ÈëÖ¸¶¨Êı×é
+    /// å®šä¹‰lambda: è¯»å–æŒ‡å®šæ•°é‡çš„doubleå€¼,å¹¶å†™å…¥æŒ‡å®šæ•°ç»„
     const auto components = [&in](double *values, std::size_t size, bool allowNaN) {
         for (std::size_t i = 0; i < size && in.status() == QDataStream::Ok; ++i) 
             in >> values[i];
     };
 
-    std::vector<StepResult> results;  // ´´½¨½á¹û¿ÕÊı×é
-    for (quint32 stepIndex = 0; stepIndex < count; ++stepIndex) { // ±éÀúÃ¿¸ö·ÖÎö²½
+    std::vector<StepResult> results;  // åˆ›å»ºç»“æœç©ºæ•°ç»„
+    for (quint32 stepIndex = 0; stepIndex < count; ++stepIndex) { // éå†æ¯ä¸ªåˆ†ææ­¥
         quint16 nameSize{};
-        in >> nameSize;  // ·ÖÎö²½Ãû³Æ×Ö½Ú³¤¶È
-        auto name = file.read(nameSize); // ·ÖÎö²½Ãû³Æ
-        quint8 flags{}; // ·ÖÎö²½×Ö¶ÎÎ»ÑÚÂë
-        quint32 frames{}; // ·ÖÎö²½Ö¡Êı
+        in >> nameSize;  // åˆ†ææ­¥åç§°å­—èŠ‚é•¿åº¦
+        auto name = file.read(nameSize); // åˆ†ææ­¥åç§°
+        quint8 flags{}; // åˆ†ææ­¥å­—æ®µä½æ©ç 
+        quint32 frames{}; // åˆ†ææ­¥å¸§æ•°
         in >> flags >> frames; 
 
-        auto &step = results.emplace_back(); // ĞÂ½¨·ÖÎö²½ÈİÆ÷,Ìí¼Óµ½Î²²¿
-        step.name = name.toStdString();  // Ğ´Èë·ÖÎö²½Ãû³Æ
-        step.fields = decode(flags);  // ×Ö¶ÎÎ»½âÂë
+        auto &step = results.emplace_back(); // æ–°å»ºåˆ†ææ­¥å®¹å™¨,æ·»åŠ åˆ°å°¾éƒ¨
+        step.name = name.toStdString();  // å†™å…¥åˆ†ææ­¥åç§°
+        step.fields = decode(flags);  // å­—æ®µä½è§£ç 
         const auto &fields = step.fields;
 
-        const quint64 vectorSize = nodes * 3; // Î»ÒÆ,·´Á¦Ïà¹Ø¸÷ÎïÀíÁ¿µÄ·ÖÁ¿Êı
-        const quint64 materialComponents = 6 * (fields.strain + fields.stress); // Ó¦Á¦,Ó¦±äÏà¹Ø·ÖÁ¿×ÜÊı
+        const quint64 vectorSize = nodes * 3; // ä½ç§»,ååŠ›ç›¸å…³å„ç‰©ç†é‡çš„åˆ†é‡æ•°
+        const quint64 materialComponents = 6 * (fields.strain + fields.stress); // åº”åŠ›,åº”å˜ç›¸å…³åˆ†é‡æ€»æ•°
         const auto nodalFields = fields.displacement + fields.reaction 
-                                + fields.rotation + fields.reactionMoment; // Î»ÒÆ,·´Á¦Ïà¹ØÎïÀíÁ¿ÆôÓÃÊıÁ¿
+                                + fields.rotation + fields.reactionMoment; // ä½ç§»,ååŠ›ç›¸å…³ç‰©ç†é‡å¯ç”¨æ•°é‡
         const quint64 minimumFrameBytes = sizeof(double) * (1 + vectorSize * nodalFields + nodes * materialComponents) +
                                           (fields.material() ? elements * (sizeof(quint16) + 
-                                          materialComponents * sizeof(double)) : 0); // ±£´æµ¥Ö¡½á¹ûËùĞè×Ü×Ö½ÚÊı
+                                          materialComponents * sizeof(double)) : 0); // ä¿å­˜å•å¸§ç»“æœæ‰€éœ€æ€»å­—èŠ‚æ•°
         if (frames > static_cast<quint64>(file.bytesAvailable()) / minimumFrameBytes)
             return invalid();
 
         double previous = -1.0;
-        for (quint32 frameIndex = 0; frameIndex < frames; ++frameIndex) { // ±éÀúËùÓĞÖ¡
-            auto &frame = step.frames.emplace_back();  // ĞÂ½¨Ö¡,Ìí¼Óµ½Î²²¿
-            in >> frame.nodal.time;  // ¶ÁÈ¡µ±Ç°Ê±¼ä
+        for (quint32 frameIndex = 0; frameIndex < frames; ++frameIndex) { // éå†æ‰€æœ‰å¸§
+            auto &frame = step.frames.emplace_back();  // æ–°å»ºå¸§,æ·»åŠ åˆ°å°¾éƒ¨
+            in >> frame.nodal.time;  // è¯»å–å½“å‰æ—¶é—´
             previous = frame.nodal.time;
-            if (fields.material()) {  // Èç¹ûÆôÓÃÓ¦Á¦Ó¦±ä,³õÊ¼»¯Ïà¹ØÊı×é
+            if (fields.material()) {  // å¦‚æœå¯ç”¨åº”åŠ›åº”å˜,åˆå§‹åŒ–ç›¸å…³æ•°ç»„
                 frame.material.time = frame.nodal.time;
                 frame.material.nodes.resize(mesh.nodes.size());
                 frame.material.integrationPoints.resize(mesh.elements.size());
             }
             transferFields(
-                frame,  // µ±Ç°´ıÌî³ä½á¹ûÖ¡
-                fields,  // µ±Ç°·ÖÎö²½ÆôÓÃµÄ×Ö¶Î
+                frame,  // å½“å‰å¾…å¡«å……ç»“æœå¸§
+                fields,  // å½“å‰åˆ†ææ­¥å¯ç”¨çš„å­—æ®µ
                 [&](auto &values) {
                     values.resize(static_cast<std::size_t>(vectorSize));
                     components(values.data(), values.size(), false);
-                },  // Î»ÒÆ,·´Á¦Ïà¹ØÎïÀíÁ¿
-                components,  // ¹©ÄÚ²¿µ÷ÓÃ
+                },  // ä½ç§»,ååŠ›ç›¸å…³ç‰©ç†é‡
+                components,  // ä¾›å†…éƒ¨è°ƒç”¨
                 [&](auto &elementPoints) {
                     quint16 size{};
                     in >> size; 
                     elementPoints.resize(size);
-                });  // »ı·ÖµãÏòÁ¿×Ö¶Î
+                });  // ç§¯åˆ†ç‚¹å‘é‡å­—æ®µ
         }
     }
     return results;
@@ -191,50 +195,155 @@ void transferFields(Frame &frame, const ResultFields &fields, Vector vector, Com
 }
 ```
 
-## Êı¾İ×éÖ¯¹ØÏµÍ¼
+## 3. æ•°æ®ç»„ç»‡å…³ç³»å›¾
 
 ```mermaid
 classDiagram
     direction LR
-    MeshNode : id ½Úµã±àºÅ
-    MeshNode : coordinates ½Úµã×ø±ê
-    MeshElement : id µ¥Ôª±àºÅ
-    MeshElement : nodeIds µ¥ÔªÁ¬½Ó±í
-    MeshData *-- "0..*" MeshNode : nodes ½ÚµãÊı×é
-    MeshData *-- "0..*" MeshElement : elements µ¥ÔªÊı×é
-    MeshData *-- "1" NodeSets : nodeSets ½Úµã¼¯Ó³Éä±í
-    MeshData *-- "1" ElemSets : elemSets µ¥Ôª¼¯Ó³Éä±í
+    MeshNode : id èŠ‚ç‚¹ç¼–å·
+    MeshNode : coordinates èŠ‚ç‚¹åæ ‡
 
-    ElementMaterialMap : Ô­Ê¼µ¥ÔªºÅ¶ÔÓ¦²ÄÁÏÃû³Æ
-    MaterialDatabase *-- "0..*" MaterialData : materials ²ÄÁÏ¶¨Òå
-    MaterialDatabase *-- "1" ElementMaterialMap : materialNameByElementId µ¥Ôª²ÄÁÏ·ÖÅä±í
-    AmplitudeMap *-- "0..*" SmoothStepAmplitude : °´·ùÖµÃû³Æ´æ´¢
+    MeshElement : id å•å…ƒç¼–å·
+    MeshElement : nodeIds å•å…ƒè¿æ¥è¡¨
 
-    StaticStep : bool perturbation ÊÇ·ñÎªÏßĞÔÈÅ¶¯·ÖÎö²½
-    StaticStep : optional~double~ initialIncrement ³õÊ¼ÔöÁ¿²½³¤
-    StaticStep : optional~double~ minimumIncrement ×îĞ¡ÔöÁ¿²½³¤
-    StaticStep : optional~double~ maximumIncrement ×î´óÔöÁ¿²½³¤
-    ExplicitDynamicsStep : optional~double~ timeIncrement Ö¸¶¨Ê±¼ä²½³¤
-    FrequencyStep : optional~size_t~ modeCount ÇëÇóÄ£Ì¬½×Êı
+    MeshData *-- "0..*" MeshNode : nodes
+    MeshData *-- "0..*" MeshElement : elements
+    MeshData *-- "1" NodeSets : nodeSets æ˜ å°„è¡¨
+    MeshData *-- "1" ElemSets : elemSets æ˜ å°„è¡¨
+
+    MaterialDatabase *-- "0..*" MaterialData : materials
+    MaterialDatabase *-- "1" ElementMaterialMap : materialNameByElementId åˆ†é…è¡¨
+
+    AmplitudeMap *-- "0..*" SmoothStepAmplitude : æŒ‰å¹…å€¼åç§°å­˜å‚¨
+
+    StaticStep : bool perturbation æ˜¯å¦çº¿æ€§æ‰°åŠ¨
+    StaticStep : optional~double~ initialIncrement åˆå§‹å¢é‡æ­¥é•¿
+    StaticStep : optional~double~ minimumIncrement æœ€å°å¢é‡æ­¥é•¿
+    StaticStep : optional~double~ maximumIncrement æœ€å¤§å¢é‡æ­¥é•¿
+    ExplicitDynamicsStep : optional~double~ timeIncrement æŒ‡å®šæ—¶é—´æ­¥é•¿
+    FrequencyStep : optional~size_t~ modeCount è¯·æ±‚æ¨¡æ€é˜¶æ•°
+
     class StepParameters {
         <<variant>>
     }
-    StepParameters ..> StaticStep : ¾²Á¦·ÖÎö
-    StepParameters ..> ExplicitDynamicsStep : ÏÔÊ½¶¯Á¦·ÖÎö
-    StepParameters ..> FrequencyStep : Ä£Ì¬·ÖÎö
+    StepParameters ..> StaticStep : é™åŠ›
+    StepParameters ..> ExplicitDynamicsStep : æ˜¾å¼åŠ¨åŠ›
+    StepParameters ..> FrequencyStep : æ¨¡æ€
 
-    AnalysisStep : string name ·ÖÎö²½Ãû³Æ
-    AnalysisStep : double duration ·ÖÎö²½×ÜÊ±³¤
+    AnalysisStep : string name åˆ†ææ­¥åç§°
+    AnalysisStep : double duration åˆ†ææ­¥æ€»æ—¶é•¿
     AnalysisStep : +type() AnalysisType
     AnalysisStep : +isPerturbation() bool
-    AnalysisStep *-- "1" StepParameters : parameters ·ÖÎö²ÎÊıÈıÑ¡Ò»
-    AnalysisStep *-- "0..*" NodalLoad : loads ½ÚµãÔØºÉ
-    AnalysisStep *-- "0..*" NodalBoundary : boundaries ±ß½çÌõ¼ş
-    AnalysisStep *-- "1" OutputRequest : output Êä³ö¿ØÖÆ
+    AnalysisStep *-- "1" StepParameters : parameters åˆ†æå‚æ•°ä¸‰é€‰ä¸€
+    AnalysisStep *-- "0..*" NodalLoad : loads è½½è·
+    AnalysisStep *-- "0..*" NodalBoundary : boundaries è¾¹ç•Œ
+    AnalysisStep *-- "1" OutputRequest : output è¾“å‡ºæ§åˆ¶
 
-    FEModel *-- "1" MeshData : mesh Íø¸ñÊı¾İ
-    FEModel *-- "1" MaterialDatabase : materialDatabase ²ÄÁÏÊı¾İ¿â
-    FEModel *-- "1" AmplitudeMap : smoothStepAmplitudes ·ùÖµÇúÏßÓ³Éä±í
-    FEModel *-- "0..*" AnalysisStep : steps ·ÖÎö²½
-    FEModel *-- "0..*" KinematicCoupling : kinematicCouplings ÔË¶¯ñîºÏÔ¼Êø¼¯ºÏ
+    FEModel *-- "1" MeshData : mesh ç½‘æ ¼æ•°æ®
+    FEModel *-- "1" MaterialDatabase : matDatabase ææ–™åº“
+    FEModel *-- "1" AmplitudeMap : amplitudes å¹…å€¼æ›²çº¿æ˜ å°„è¡¨
+    FEModel *-- "0..*" AnalysisStep : steps åˆ†ææ­¥
+    FEModel *-- "0..*" KinematicCoupling : kinematicCouplings è€¦åˆçº¦æŸé›†åˆ
 ```
+
+## 4. æ±‚è§£æµç¨‹
+
+### 4.1. å…¥å£ä¸åˆ†ææ­¥åˆ†æ´¾
+
+```mermaid
+flowchart TD
+    A["AbaqusInpReader::read()<br/>è¯»å–æ¨¡å‹ä¸åˆ†ææ­¥"] --> B["MainWindow::onSolve()<br/>é€‰æ‹©æ±‚è§£å™¨ï¼Œæ ¸å¯¹æ–‡ä»¶æŒ‡çº¹"]
+    B --> C["QtConcurrent::run()<br/>å¯åŠ¨åå°ä»»åŠ¡"]
+    C --> D{"solveSteps()<br/>åˆ†ææ­¥ç»„åˆæœ‰æ•ˆï¼Ÿ"}
+    D -->|å¦| E["MainWindow::appendLog()<br/>æ˜¾ç¤ºé”™è¯¯"]
+    D -->|æ˜¯| F["AnalysisProblemBuilder(model)<br/>æ„å»ºå•å…ƒï¼Œè®¾ç½®é¦–æ­¥æ¡ä»¶"]
+    F --> G{"solveSteps() Â· std::get_if()<br/>å½“å‰æ­¥ç±»å‹ï¼Ÿ"}
+    G -->|æ˜¾å¼åŠ¨åŠ›| H["ExplicitDynamicsSolver::solve()<br/>ä¸­å¿ƒå·®åˆ†ç§¯åˆ†"]
+    G -->|é™åŠ›| I{"matDatabase.hasPlasticity()<br/>ææ–™åº“å«å¡‘æ€§ï¼Ÿ"}
+    I -->|å¦| J["LinearStaticSolver::solve()<br/>æ±‚è§£çº¿å¼¹æ€§ä½ç§»"]
+    I -->|æ˜¯| K["NonlinearStaticSolver::solve()<br/>å¢é‡æ±‚è§£é™åŠ›å¹³è¡¡"]
+    H --> L["results.push_back()<br/>æ±‡å…¥æœ¬æ­¥ StepResult"]
+    J --> L
+    K --> L
+    L --> M{"solveSteps()<br/>è¿˜æœ‰å¯æ±‚è§£æ­¥ï¼Ÿ"}
+    M -->|æ˜¯| N["setStepConditions()<br/>æ›´æ–°è½½è·å’Œè¾¹ç•Œæ¡ä»¶"]
+    N --> G
+    M -->|å¦| O["StepResultIO::save()<br/>ä¿å­˜å…¨éƒ¨åˆ†ææ­¥ç»“æœ"]
+```
+
+`solveSteps()` è·³è¿‡æ¨¡æ€æ­¥ï¼Œè¦æ±‚è‡³å°‘ä¸€ä¸ªå¯æ±‚è§£æ­¥ã€‚æ˜¾å¼åŠ¨åŠ›ä»…æ”¯æŒå•ä¸ªå¯æ±‚è§£æ­¥ï¼Œé™åŠ›æ‰°åŠ¨è¦æ±‚ææ–™åº“æ— å¡‘æ€§ã€‚å•æ­¥å¼‚å¸¸ä¼šé™„ä¸Šæ­¥åå¹¶è¿”å›ç•Œé¢ã€‚[MainWindow.cpp](ui/src/MainWindow.cpp) Â· [StepAnalysis.cpp](solver/analysis/src/StepAnalysis.cpp) Â· [AnalysisProblemBuilder.cpp](solver/analysis/src/AnalysisProblemBuilder.cpp)
+
+### 4.2. é™åŠ›åˆ†æ
+
+#### 4.2.1. çº¿å¼¹æ€§é™åŠ›
+
+```mermaid
+flowchart TD
+    A{"solveSteps()<br/>é¦–æ¬¡è£…é…ï¼Ÿ"} -->|æ˜¯| B["buildLinearStaticSystem()<br/>è£…é…åˆšåº¦ Kï¼ŒæŒ‰éœ€æŠ•å½±è€¦åˆè‡ªç”±åº¦"]
+    A -->|å¦| C["nodalForces()ã€prescribedDisplacements()<br/>å¤ç”¨ Kï¼Œæ›´æ–°è½½è·å’ŒæŒ‡å®šä½ç§»"]
+    B --> D["LinearStaticSolver::solve()<br/>æ ¡éªŒç®—æ³•ä¸çº¦æŸé€‰é¡¹"]
+    C --> D
+    D --> E["collectConstraintIndices()<br/>åˆ’åˆ†è‡ªç”±ä¸å—çº¦æŸè‡ªç”±åº¦"]
+    E --> F{"solve() Â· std::get_if()<br/>çŸ©é˜µå­˜å‚¨æ–¹å¼ï¼Ÿ"}
+    F -->|ç¨ å¯†| G{"solve() Â· constraintMethod<br/>çº¦æŸæ–¹æ³•ï¼Ÿ"}
+    G -->|çº¦åŒ–æ³•| H["solveDenseByReduction()<br/>æ¶ˆå»æŒ‡å®šä½ç§»ï¼Œè§£çº¦åŒ–æ–¹ç¨‹"]
+    G -->|ä¹˜å¤§æ•°æ³•| I["solveDenseByPenalty()<br/>åŠ å…¥ç½šé¡¹ï¼Œè§£ä¿®æ­£æ–¹ç¨‹"]
+    F -->|ç¨€ç–| J["SparseFactorization::solve()<br/>æŒ‰çº¦åŒ–æ³•æˆ–ä¹˜å¤§æ•°æ³•æ±‚è§£"]
+    H --> K["solve()<br/>æŒ‰éœ€ç”± Ku âˆ’ F æ±‚çº¦æŸååŠ›"]
+    I --> K
+    J --> K
+    K --> L["expandDisplacements()ã€expandReactions()<br/>æœ‰è€¦åˆæ—¶æ¢å¤èŠ‚ç‚¹ç»“æœ"]
+    L --> M["updateTrial() â†’ commit() â†’ snapshot()<br/>æŒ‰éœ€è®¡ç®—åº”åŠ›å’Œåº”å˜"]
+    M --> N["result.frames.emplace_back()<br/>å¯ç”¨è¾“å‡ºæ—¶å†™å…¥ä¸€å¸§"]
+```
+
+ç¨ å¯†åˆ†æ”¯è°ƒç”¨ `linalg::solveCholesky()`ã€‚ç¨€ç–åˆ†æ”¯ç”¨ Eigen Cholesky æˆ–è‡ªç¼– PCGï¼Œåˆšåº¦ã€çº¦æŸè‡ªç”±åº¦é›†åˆå’Œæ±‚è§£é€‰é¡¹ä¸€è‡´æ—¶å¤ç”¨åˆ†è§£æˆ–é¢„å¤„ç†ã€‚ååŠ›å–è‡ªåŸå§‹æ–¹ç¨‹ã€‚æ™®é€šæ­¥è®°å½•æ­¥æœ«æ—¶é—´ï¼Œæ‰°åŠ¨æ­¥è®°å½• `0`ã€‚[LinearStaticSolver.cpp](solver/analysis/src/LinearStaticSolver.cpp)
+
+#### 4.2.2. ææ–™éçº¿æ€§é™åŠ›
+
+```mermaid
+flowchart TD
+    A["buildNonlinearStaticProblem()<br/>é¦–æ¬¡å»ºç«‹é—®é¢˜ï¼Œè·¨æ­¥å¤ç”¨ AnalysisContext"] --> B["NonlinearStaticSolver::solve()<br/>æ¥æ”¶ç›®æ ‡è½½è·å’ŒæŒ‡å®šä½ç§»"]
+    B --> C["recordFrame()<br/>æŒ‰éœ€è®°å½•åˆå§‹å¸§"]
+    C --> D["solve()<br/>æŒ‰åŠ è½½æ¯”ä¾‹æ’å€¼è½½è·å’ŒæŒ‡å®šä½ç§»"]
+    D --> E["updateTrial() â†’ assemble()<br/>è¯•ç®—ææ–™çŠ¶æ€ï¼Œç»„è£…å†…åŠ›å’Œåˆ‡çº¿åˆšåº¦"]
+    E --> F{"solve() Â· residualNorm<br/>æ®‹å·®æ»¡è¶³å®¹å·®ï¼Ÿ"}
+    F -->|å¦| G{"solve() Â· maxIterations<br/>è¾¾åˆ°è¿­ä»£ä¸Šé™ï¼Ÿ"}
+    G -->|å¦| H["solveCholesky() æˆ– SparseSystemSolver::solve()<br/>è§£çº¦åŒ–æ–¹ç¨‹ï¼Œä¿®æ­£ä½ç§»"]
+    H --> E
+    G -->|æ˜¯| I["elementStates.revert()<br/>å›æ»šè¯•ç®—çŠ¶æ€ï¼Œå¢é‡å‡åŠ"]
+    I --> J{"solve() Â· minimumIncrement<br/>ä½äºæœ€å°å¢é‡ï¼Ÿ"}
+    J -->|å¦| D
+    J -->|æ˜¯| K["solve()<br/>ä¿ç•™ä¸Šæ¬¡æ”¶æ•›çŠ¶æ€å¹¶æŠ¥é”™"]
+    F -->|æ˜¯| L["elementStates.commit()<br/>æäº¤ææ–™çŠ¶æ€ï¼Œæ›´æ–°ä½ç§»ã€åŠ›å’Œä¼ªæ—¶é—´"]
+    L --> M["recordFrame()<br/>æŒ‰è¾“å‡ºé¢‘ç‡æˆ–åœ¨æ­¥æœ«è®°å½•"]
+    M --> N{"solve() Â· fraction<br/>åŠ è½½æ¯”ä¾‹è¾¾åˆ° 1ï¼Ÿ"}
+    N -->|å¦| D
+    N -->|æ˜¯| O["appendHistory()<br/>æŒ‰æ­¥å†…æ—¶é—´æ±‡å…¥ç»“æœå¸§"]
+```
+
+å°å˜å½¢ Newton è¿­ä»£ä»¥æœªçº¦æŸè‡ªç”±åº¦ä¸Š `å¤–åŠ› âˆ’ å†…åŠ›` çš„æœ€å¤§ç»å¯¹å€¼åˆ¤æ–­æ”¶æ•›ã€‚è¯•ç®—æˆ–è§£æ–¹ç¨‹æŠ›å‡ºå¼‚å¸¸æ—¶ï¼Œ`revert()` å›æ»šåç›´æ¥ä¸ŠæŠ¥ã€‚ä¸‹ä¸€æ­¥æ²¿ç”¨å·²æ”¶æ•›çš„ä½ç§»ã€è½½è·å’Œå¡‘æ€§å†å²ã€‚[NonlinearStaticSolver.cpp](solver/analysis/src/NonlinearStaticSolver.cpp) Â· [ElementStatesManager.cpp](solver/analysis/src/ElementStatesManager.cpp)
+
+### 4.3. æ˜¾å¼åŠ¨åŠ›åˆ†æ
+
+```mermaid
+flowchart TD
+    A["buildExplicitDynamicsProblem()<br/>æ±‡æ€»é›†ä¸­è´¨é‡ï¼Œä¿å­˜å•å…ƒå¼¹æ€§åˆšåº¦"] --> B["ExplicitDynamicsSolver::solve()<br/>æ ¡éªŒè¾“å…¥ï¼Œåˆå§‹åŒ–ä½ç§»å’Œé€Ÿåº¦"]
+    B --> C["stableTimeIncrement()<br/>ç”±åˆšåº¦ç»å¯¹è¡Œå’Œä¸è´¨é‡ä¼°ç®—ç¨³å®šä¸Šé™"]
+    C --> D{"solve() Â· stabilityLimit<br/>æ­¥é•¿ä¸¥æ ¼å°äºä¸Šé™ï¼Ÿ"}
+    D -->|å¦| E["solve()<br/>æŠ¥å‘Šæ­¥é•¿è¶…é™"]
+    D -->|æ˜¯| F["updateAccelerations(0.0) â†’ recordFrame()<br/>è®¡ç®—åˆå§‹åŠ é€Ÿåº¦ï¼ŒæŒ‰éœ€è®°å½•åˆå§‹å¸§"]
+    F --> G["solve()<br/>æ›´æ–°åŠæ­¥é€Ÿåº¦ï¼Œå†æ¨è¿›ä½ç§»"]
+    G --> H["updateAccelerations(nextTime)<br/>æŒ‰æ–°æ—¶åˆ»çš„å‡€åŠ›å’Œé›†ä¸­è´¨é‡æ±‚åŠ é€Ÿåº¦"]
+    H --> I["solve()<br/>å®ŒæˆååŠæ­¥é€Ÿåº¦æ›´æ–°"]
+    I --> J["recordFrame()<br/>æŒ‰é‡‡æ ·è®¡åˆ’æˆ–åœ¨æ­¥æœ«è®°å½•"]
+    J --> K{"solve() Â· duration<br/>åˆ°è¾¾åˆ†ææ­¥æœ«ï¼Ÿ"}
+    K -->|å¦| G
+    K -->|æ˜¯| L["solve()<br/>è®¡ç®—æœ«æ€åŠ¨èƒ½å’Œåº”å˜èƒ½"]
+    L --> M["appendHistory()<br/>æ±‡å…¥èŠ‚ç‚¹å’Œææ–™ç»“æœå¸§"]
+```
+
+- **æ¨¡å‹** æ˜¾å¼åŠ¨åŠ›è¦æ±‚çº¿å¼¹æ€§å®ä½“ã€æ­£å¯†åº¦å’Œæœªçº¦æŸè‡ªç”±åº¦ä¸Šçš„æ­£é›†ä¸­è´¨é‡ã€‚æŒ‡å®šä½ç§»å…¨ç¨‹å›ºå®šï¼Œè¿åŠ¨è€¦åˆä»…æ”¯æŒé™åŠ›åˆ†æã€‚
+- **æ­¥é•¿** è‡ªåŠ¨å–ç¨³å®šä¸Šé™çš„ `0.9` å€ã€‚æŒ‡å®šæˆ–è‡ªåŠ¨æ­¥é•¿å…ˆæˆªåˆ°åˆ†ææ—¶é•¿ï¼Œå†åšç¨³å®šæ€§æ£€æŸ¥ï¼Œæœ«æ¬¡ç§¯åˆ†æˆªåˆ°æ­¥æœ«ã€‚
+- **åŠ é€Ÿåº¦** `updateAccelerations()` ç”¨ `evaluateSmoothStep()` æ›´æ–°æ—¶å˜è½½è·ï¼Œè°ƒç”¨ `assembleInternalForces()` ç´¯åŠ å•å…ƒå†…åŠ›ï¼Œé€è‡ªç”±åº¦è®¡ç®— `a = (å¤–åŠ› âˆ’ å†…åŠ›) / é›†ä¸­è´¨é‡`ã€‚
+- **è¾“å‡º** å¯ç”¨è¾“å‡ºæ—¶ä¿ç•™é¦–æœ«å¸§ã€‚æŒ‡å®š `FREQUENCY` æ—¶æŒ‰ç§¯åˆ†æ­¥æ•°é‡‡æ ·ï¼Œå¦åˆ™æŒ‰æ—¶é—´åŒºé—´é‡‡æ ·ï¼Œé»˜è®¤ `120` ä¸ªåŒºé—´ã€‚`recordFrame()` è°ƒç”¨ `recordMaterialState()` æŒ‰éœ€è®¡ç®—åº”åŠ›å’Œåº”å˜ã€‚[ExplicitDynamicsSolver.cpp](solver/analysis/src/ExplicitDynamicsSolver.cpp)

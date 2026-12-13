@@ -146,8 +146,7 @@ NodeTarget parseNodeTarget(const std::string &field) {
 bool appendBoundary(const std::vector<std::string> &fields, bool legacyFormat, std::vector<NodalBoundary> &boundaries,
                     bool &hasRotations) {
     int firstDof{};
-    if (fields.size() < 2 || fields.size() > 4 || fields[0].empty() ||
-        !parseDof(fields[1], firstDof, NodalBoundary::dofCount))
+    if (fields.size() < 2 || fields.size() > 4 || fields[0].empty() || !parseDof(fields[1], firstDof, NodalBoundary::dofCount))
         return false;
 
     double displacement = 0.0;
@@ -160,8 +159,7 @@ bool appendBoundary(const std::vector<std::string> &fields, bool legacyFormat, s
     }
 
     int lastDof = firstDof;
-    if (fields.size() >= 3 && !fields[2].empty() &&
-        (!parseDof(fields[2], lastDof, NodalBoundary::dofCount) || lastDof < firstDof))
+    if (fields.size() >= 3 && !fields[2].empty() && (!parseDof(fields[2], lastDof, NodalBoundary::dofCount) || lastDof < firstDof))
         return false;
     if (fields.size() == 4 && !fields[3].empty() && !parseDouble(fields[3], displacement))
         return false;
@@ -203,7 +201,7 @@ void inheritConditions(std::vector<Condition> &current, const std::vector<Condit
 AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, AbaqusReadMode mode) const {
     AbaqusReadResult result;
     auto &model = result.model;
-    auto &materials = model.materialDatabase.materials;
+    auto &materials = model.matDatabase.materials;
     auto &nodeSets = model.mesh.nodeSets;
     auto &elemSets = model.mesh.elemSets;
     std::ifstream input(path);
@@ -414,7 +412,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     result.error = lineMessage(lineNumber, "SMOOTH STEP 幅值需要 NAME 且使用相对幅值和分析步时间或总时间");
                     return result;
                 }
-                const auto [amplitude, inserted] = model.smoothStepAmplitudes.try_emplace(name);
+                const auto [amplitude, inserted] = model.amplitudes.try_emplace(name);
                 if (!inserted) {
                     result.error = lineMessage(lineNumber, "SMOOTH STEP 幅值名称重复：" + name);
                     return result;
@@ -448,10 +446,9 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 MeshId value{};
                 if (stepData.fieldOutput || (!op.empty() && op != "NEW") ||
                     fields.size() != 2u + !op.empty() + !frequency.empty() + !intervals.empty() + !variable.empty() + !name.empty() ||
-                    (!frequency.empty() && !intervals.empty()) ||
-                    (!frequency.empty() && (!parseId(frequency, value) || value < 0)) ||
-                    (!intervals.empty() && (!parseId(intervals, value) || value <= 0 ||
-                                          model.steps.back().type() != AnalysisType::ExplicitDynamics)) ||
+                    (!frequency.empty() && !intervals.empty()) || (!frequency.empty() && (!parseId(frequency, value) || value < 0)) ||
+                    (!intervals.empty() &&
+                     (!parseId(intervals, value) || value <= 0 || model.steps.back().type() != AnalysisType::ExplicitDynamics)) ||
                     (!variable.empty() && variable != "PRESELECT" && variable != "ALL")) {
                     result.error = lineMessage(lineNumber, "每步支持一组全域 FIELD 输出（OP=NEW、FREQUENCY 或显式 NUMBER INTERVAL）");
                     return result;
@@ -468,10 +465,9 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 const bool nodeOutput = keyword == "*NODE OUTPUT";
                 const auto directions = toUpperAscii(keywordValue(fields, "DIRECTIONS"));
                 const auto position = toUpperAscii(keywordValue(fields, "POSITION"));
-                if (fields.size() == 1 ||
-                    (!nodeOutput && fields.size() == 1u + !directions.empty() + !position.empty() &&
-                     (directions.empty() || directions == "YES" || directions == "NO") &&
-                     (position.empty() || position == "INTEGRATION POINTS"))) {
+                if (fields.size() == 1 || (!nodeOutput && fields.size() == 1u + !directions.empty() + !position.empty() &&
+                                           (directions.empty() || directions == "YES" || directions == "NO") &&
+                                           (position.empty() || position == "INTEGRATION POINTS"))) {
                     section = nodeOutput ? Section::NodeOutput : Section::ElementOutput;
                 } else {
                     result.warnings.push_back(lineMessage(lineNumber, "暂不支持带区域或位置参数的 " + keyword + "，已跳过该请求"));
@@ -571,8 +567,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             while (!parts.empty() && parts.back().empty())
                 parts.pop_back();
             int first{}, last{};
-            if (!parts.empty() && (parts.size() != 2 || !parseDof(parts[0], first, 6) || !parseDof(parts[1], last, 6) ||
-                                   first != 1 || last != 6)) {
+            if (!parts.empty() &&
+                (parts.size() != 2 || !parseDof(parts[0], first, 6) || !parseDof(parts[1], last, 6) || first != 1 || last != 6)) {
                 result.error = lineMessage(lineNumber, "*KINEMATIC 目前支持 1, 6 或省略数据行");
                 return result;
             }
@@ -581,7 +577,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 parts.pop_back();
             int dof{};
             double value{};
-            if (parts.size() != 3 || parts[0].empty() || !parseDof(parts[1], dof, NodalBoundary::dofCount) || !parseDouble(parts[2], value)) {
+            if (parts.size() != 3 || parts[0].empty() || !parseDof(parts[1], dof, NodalBoundary::dofCount) ||
+                !parseDouble(parts[2], value)) {
                 result.error = lineMessage(lineNumber, "集中载荷应为 节点编号或节点集名称, 自由度(1–6), 有限数值");
                 return result;
             }
@@ -605,8 +602,9 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 currentAmplitude->push_back(point);
             }
         } else if (section == Section::Boundary) {
-            boundaryRows.push_back({std::move(parts), lineNumber,
-                                    stepState == StepState::InStep ? std::optional<std::size_t>{model.steps.size() - 1} : std::nullopt});
+            boundaryRows.push_back(
+                {std::move(parts), lineNumber,
+                 stepState == StepState::InStep ? std::optional<std::size_t>{model.steps.size() - 1} : std::nullopt});
         } else if (section == Section::NodeOutput || section == Section::ElementOutput) {
             auto &output = model.steps.back().output.fields;
             for (const auto &part : parts) {
@@ -718,7 +716,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         return result;
     }
     const bool hasExplicit = std::any_of(model.steps.begin(), model.steps.end(),
-                                        [](const AnalysisStep &step) { return step.type() == AnalysisType::ExplicitDynamics; });
+                                         [](const AnalysisStep &step) { return step.type() == AnalysisType::ExplicitDynamics; });
     if (hasExplicit && !unsupportedExplicitFeature.empty()) {
         result.error = unsupportedExplicitFeature;
         return result;
@@ -736,8 +734,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         auto &boundaries = row.step ? model.steps[*row.step].boundaries : initialConditions.boundaries;
         bool hasRotations = false;
         if (!appendBoundary(row.fields, legacyBoundaryFormat, boundaries, hasRotations)) {
-            result.error =
-                lineMessage(row.lineNumber, "*BOUNDARY 需要 节点编号或节点集名称, 起始自由度, 结束自由度, 位移值");
+            result.error = lineMessage(row.lineNumber, "*BOUNDARY 需要 节点编号或节点集名称, 起始自由度, 结束自由度, 位移值");
             return result;
         }
         if (hasRotations && couplingDefinitions.empty())
@@ -810,7 +807,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             forEachTargetNode(nodeSets, target, [&](MeshId id) { coupling.surfaceNodes.push_back(id); });
         }
         std::sort(coupling.surfaceNodes.begin(), coupling.surfaceNodes.end());
-        coupling.surfaceNodes.erase(std::unique(coupling.surfaceNodes.begin(), coupling.surfaceNodes.end()), coupling.surfaceNodes.end());
+        coupling.surfaceNodes.erase(std::unique(coupling.surfaceNodes.begin(), coupling.surfaceNodes.end()),
+                                    coupling.surfaceNodes.end());
         for (const auto id : coupling.surfaceNodes) {
             if (nodeIds.count(id) == 0 || !couplingNodes.insert(id).second) {
                 result.error = lineMessage(definition.line, "节点面包含不存在的节点或同一节点参与了多个运动耦合");
@@ -839,8 +837,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 }
             }
             if (!load.amplitudeName.empty()) {
-                const auto amplitude = model.smoothStepAmplitudes.find(load.amplitudeName);
-                if (amplitude == model.smoothStepAmplitudes.end() || amplitude->second.empty()) {
+                const auto amplitude = model.amplitudes.find(load.amplitudeName);
+                if (amplitude == model.amplitudes.end() || amplitude->second.empty()) {
                     result.error = "*CLOAD引用的SMOOTH STEP幅值不存在, 缺少数据或定义类型不受支持: " + load.amplitudeName;
                     return false;
                 }
@@ -919,7 +917,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             return result;
         }
         for (MeshId elementId : set->second) {
-            if (!model.materialDatabase.assignMaterial(elementId, material->second)) {
+            if (!model.matDatabase.assignMaterial(elementId, material->second)) {
                 result.error = lineMessage(assignment.lineNumber, "单元 " + std::to_string(elementId) + " 被分配了不同的材料");
                 return result;
             }

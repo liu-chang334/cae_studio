@@ -93,9 +93,9 @@ struct FEModel {
     /// @brief 网格数据
     MeshData mesh;
     /// @brief 材料数据库
-    MaterialDatabase materialDatabase;
+    MaterialDatabase matDatabase;
     /// @brief 幅值曲线映射表
-    AmplitudeMap smoothStepAmplitudes;
+    AmplitudeMap amplitudes;
     /// @brief 分析步数据
     std::vector<AnalysisStep> steps;
     /// @brief 运动耦合约束集合

@@ -15,16 +15,16 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
-#include <vtkCellData.h>
-#include <vtkCellArray.h>
-#include <vtkCellType.h>
-#include <vtkDataArray.h>
-#include <vtkDoubleArray.h>
 #include <vtkActor2DCollection.h>
 #include <vtkActorCollection.h>
 #include <vtkAlgorithmOutput.h>
 #include <vtkCamera.h>
+#include <vtkCellArray.h>
+#include <vtkCellData.h>
+#include <vtkCellType.h>
 #include <vtkCommand.h>
+#include <vtkDataArray.h>
+#include <vtkDoubleArray.h>
 #include <vtkLabelPlacementMapper.h>
 #include <vtkNew.h>
 #include <vtkPointData.h>
@@ -33,8 +33,8 @@
 #include <vtkPolyData.h>
 #include <vtkPolyDataMapper2D.h>
 #include <vtkProperty2D.h>
-#include <vtkRenderer.h>
 #include <vtkRenderWindow.h>
+#include <vtkRenderer.h>
 #include <vtkScalarBarActor.h>
 #include <vtkScalarsToColors.h>
 #include <vtkStringArray.h>
@@ -88,9 +88,8 @@ void checkResults() {
 
     MeshData mesh;
     mesh.nodes = {{42, {1.0, 0.0, 0.0}}, {7, {0.0, 0.0, 0.0}}};
-    const std::vector<DisplacementFrame> frames{{0.0, {0, 0, 0, 0, 0, 0}},
-                                                {0.25, {1, 2, 3, 4, 5, 6}},
-                                                {0.5, {-1, -2, -3, -4, -5, -6}}};
+    const std::vector<DisplacementFrame> frames{
+        {0.0, {0, 0, 0, 0, 0, 0}}, {0.25, {1, 2, 3, 4, 5, 6}}, {0.5, {-1, -2, -3, -4, -5, -6}}};
     if (!DisplacementResultIO::saveHistory(path, mesh, frames, fingerprint, error))
         throw std::runtime_error("Could not write displacement history: " + error.toStdString());
     const auto history = DisplacementResultIO::load(path, grid, fingerprint);
@@ -104,7 +103,8 @@ void checkResults() {
     auto *originalMagnitude = grid->GetPointData()->GetArray("DisplacementMagnitude");
     const auto originalTime = originalMagnitude->GetMTime();
     expect(vtkBuilder::setDisplacements(grid, history.frames[1].displacements), "Could not display the intermediate frame");
-    expect(grid->GetPointData()->GetArray("DisplacementMagnitude") == originalMagnitude && originalMagnitude->GetMTime() > originalTime,
+    expect(grid->GetPointData()->GetArray("DisplacementMagnitude") == originalMagnitude &&
+               originalMagnitude->GetMTime() > originalTime,
            "Changing frames replaced or did not update the contour array");
     expect(grid->GetPointData()->GetVectors()->GetComponent(0, 0) == 4.0 &&
                grid->GetPointData()->GetArray("DisplacementY")->GetComponent(1, 0) == 2.0,
@@ -124,8 +124,7 @@ void checkResults() {
     expect(range[0] == -4.0 && range[1] == -1.0, "Scalar bar did not update to the next frame limits");
     expect(vtkBuilder::setDisplacements(grid, history.frames[0].displacements) && scene.setContour("DisplacementX", "U1"),
            "Could not show constant initial displacement");
-    expect(bar->GetUseCustomLabels() && bar->GetCustomLabels()->GetNumberOfTuples() == 1 &&
-               bar->GetCustomLabels()->GetValue(0) == 0.0,
+    expect(bar->GetUseCustomLabels() && bar->GetCustomLabels()->GetNumberOfTuples() == 1 && bar->GetCustomLabels()->GetValue(0) == 0.0,
            "Scalar bar should display the exact value for the constant frame");
     expect(!DisplacementResultIO::load(path, grid, "different-fingerprint").success(), "History accepted a different INP fingerprint");
 
@@ -144,8 +143,8 @@ void checkResults() {
 
 void checkNodalResults() {
     FEModel model;
-    const std::array<std::array<double, 3>, 8> cube{{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0},
-                                                    {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}};
+    const std::array<std::array<double, 3>, 8> cube{
+        {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}}};
     std::map<std::array<double, 3>, MeshId> idsByPosition;
     for (int block = 0; block < 2; ++block) {
         const MeshId id = 41 + 37 * block;
@@ -159,8 +158,8 @@ void checkNodalResults() {
             element.nodeIds.push_back(entry->second);
         }
         const auto material = "material-" + std::to_string(id);
-        model.materialDatabase.materials.push_back({material, IsotropicElasticData{1000.0 * (block + 1), 0.25}});
-        model.materialDatabase.assignMaterial(id, material);
+        model.matDatabase.materials.push_back({material, IsotropicElasticData{1000.0 * (block + 1), 0.25}});
+        model.matDatabase.assignMaterial(id, material);
         model.mesh.elements.push_back(std::move(element));
     }
     constexpr MeshId isolatedId = 999;
@@ -175,15 +174,15 @@ void checkNodalResults() {
         displacements[dof + 2] = 0.03 * z + 0.01 * x * y;
     }
     const auto expectedFields = [](double x, double y) -> vtkBuilder::NodalFieldValues {
-        return {0.01, -0.02, 0.03, 0.04, -0.05 + 0.01 * y, 0.06 + 0.01 * x,
-                16.0, -8.0, 32.0, 16.0, -20.0 + 4.0 * y, 24.0 + 4.0 * x};
+        return {0.01, -0.02, 0.03, 0.04, -0.05 + 0.01 * y, 0.06 + 0.01 * x, 16.0, -8.0, 32.0, 16.0, -20.0 + 4.0 * y, 24.0 + 4.0 * x};
     };
     auto system = analysis.buildLinearStaticSystem();
     system.prescribedValues.assign(displacements.begin(), displacements.end());
     LinearStaticSolver solver;
     const auto solution = solver.solve(system);
     expect(solution.elasticFrame && solution.elasticFrame->integrationPoints.size() == 2 &&
-           solution.elasticFrame->integrationPoints.front().size() == 8, "Static solver did not capture the C3D8 states");
+               solution.elasticFrame->integrationPoints.front().size() == 8,
+           "Static solver did not capture the C3D8 states");
 
     // 节点和单元都重排。共享面位于 x = 1，其应力是两侧材料外推值的平均。
     auto displayMesh = model.mesh;
@@ -224,8 +223,7 @@ void checkNodalResults() {
     if (!ElasticResultIO::save(paths, model.mesh, {*solution.elasticFrame}, staticHash, error))
         throw std::runtime_error("Could not save static elastic CSV: " + error.toStdString());
     const auto staticNodal = ElasticResultIO::loadNodal(paths, model.mesh, single.frames, staticHash, error);
-    expect(staticNodal.size() == 1 && std::abs(staticNodal.front()[1][6] - 24.0) < 1e-10,
-           "The static shared node did not round-trip");
+    expect(staticNodal.size() == 1 && std::abs(staticNodal.front()[1][6] - 24.0) < 1e-10, "The static shared node did not round-trip");
 
     const std::vector<DisplacementFrame> frames{{0.0, linalg::VectorX(displacements.size())}, {0.2, displacements}};
     system.prescribedValues.assign(displacements.size(), 0.0);
@@ -248,12 +246,13 @@ void checkNodalResults() {
     for (std::size_t frameIndex = 0; frameIndex < history.frames.size(); ++frameIndex) {
         const auto &expected = elasticFrames[frameIndex];
         for (std::size_t cell = 0; cell < model.mesh.elements.size(); ++cell) {
-            const auto states = ElasticResultIO::loadIntegrationPoints(paths, model.mesh.elements[cell],
-                                                                       history.frames, frameIndex, historyHash, error);
+            const auto states = ElasticResultIO::loadIntegrationPoints(paths, model.mesh.elements[cell], history.frames, frameIndex,
+                                                                       historyHash, error);
             expect(states.size() == expected.integrationPoints[cell].size(), "The indexed frame did not return the element points");
             for (std::size_t gp = 0; gp < states.size(); ++gp) {
                 expect(states[gp].strain == expected.integrationPoints[cell][gp].strain &&
-                       states[gp].stress == expected.integrationPoints[cell][gp].stress, "Integration-point state changed on disk");
+                           states[gp].stress == expected.integrationPoints[cell][gp].stress,
+                       "Integration-point state changed on disk");
             }
         }
     }
@@ -266,9 +265,10 @@ void checkNodalResults() {
     expect(ElasticResultIO::save(otherPaths, model.mesh, elasticFrames, historyHash, error),
            "Could not create a second elastic cache batch");
     const ElasticResultPaths mixed{paths.nodes, otherPaths.integrationPoints};
-    expect(ElasticResultIO::loadNodal(mixed, model.mesh, history.frames, historyHash, error).empty() &&
-               ElasticResultIO::loadIntegrationPoints(mixed, model.mesh.elements.front(), history.frames, 1, historyHash, error).empty(),
-           "A partial replacement mixed different elastic cache batches");
+    expect(
+        ElasticResultIO::loadNodal(mixed, model.mesh, history.frames, historyHash, error).empty() &&
+            ElasticResultIO::loadIntegrationPoints(mixed, model.mesh.elements.front(), history.frames, 1, historyHash, error).empty(),
+        "A partial replacement mixed different elastic cache batches");
 
     const auto &atRest = nodal[0];
     const auto &atLoad = nodal[1];
@@ -377,7 +377,7 @@ S, E
                "One-point CSV results did not round-trip");
 
     auto nonlinear = model;
-    auto &database = nonlinear.materialDatabase;
+    auto &database = nonlinear.matDatabase;
     expect(database.assignMaterial(41, "Solid") && !database.assignMaterial(41, "Other") && database.materialNameFor(41) == "Solid",
            "Repeated or conflicting material assignment changed the original material");
     database.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
@@ -562,8 +562,7 @@ S, E
     const auto &frame = results.at(0).frames.at(0);
     const auto &points = frame.material.integrationPoints.at(0);
     const auto freeDof = analysis.globalDofIndex(4, 3);
-    expect(near(frame.nodal.displacements.at(freeDof), 0.01) && points.size() == 4 &&
-               frame.material.nodes.size() == 10,
+    expect(near(frame.nodal.displacements.at(freeDof), 0.01) && points.size() == 4 && frame.material.nodes.size() == 10,
            "C3D10 static solution did not reproduce u_z = 0.01 z^2");
     double reactionZ = 0.0;
     for (std::size_t node = 0; node < mesh.nodes.size(); ++node) {
@@ -573,8 +572,7 @@ S, E
         expect(near(fields[2], 0.02 * z) && near(fields[8], 24.0 * z), "C3D10 nodal E33 or S33 was incorrect");
     }
     const double gaussNear = (5.0 + 3.0 * std::sqrt(5.0)) / 20.0;
-    expect(near(points[3].strain[2], 0.02 * gaussNear) && near(reactionZ, -0.6),
-           "C3D10 integration point or reaction was incorrect");
+    expect(near(points[3].strain[2], 0.02 * gaussNear) && near(reactionZ, -0.6), "C3D10 integration point or reaction was incorrect");
 
     const auto grid = vtkBuilder{}.build(mesh);
     expect(grid.success() && grid.grid->GetCellType(0) == VTK_QUADRATIC_TETRA &&
@@ -594,11 +592,11 @@ S, E
            "C3D10 integration-point CSV did not round-trip");
 
     auto nonlinear = model;
-    nonlinear.materialDatabase.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
+    nonlinear.matDatabase.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
     const auto nonlinearResults = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
     expect(near(nonlinearResults.at(0).frames.back().nodal.displacements.at(freeDof), 0.01),
            "C3D10 incremental solution did not reproduce the elastic response below yield");
-    nonlinear.materialDatabase.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
+    nonlinear.matDatabase.materials[0].plasticity = MisesPlasticityData{{{5.0, 0.0}, {15.0, 0.1}}};
     const auto plasticResults = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction);
     const auto &plasticFrame = plasticResults.at(0).frames.back();
     const auto &plasticStress = plasticFrame.material.integrationPoints.at(0).at(3).stress;
@@ -643,7 +641,8 @@ S, E
     const linalg::Vector<6> expectedStrain{0.02, 0, 0, 0.03, 0.04, -0.01};
     for (const auto &point : state.trial)
         for (std::size_t component = 0; component < expectedStrain.size(); ++component)
-            expect(near(point.fields.strain[component], expectedStrain[component]), "C3D10 curved element failed the affine strain check");
+            expect(near(point.fields.strain[component], expectedStrain[component]),
+                   "C3D10 curved element failed the affine strain check");
 
     for (auto &node : curved.mesh.nodes)
         node.coordinates[0] *= -1.0;
@@ -731,8 +730,8 @@ Base, 1, 3
     scene.setConditionVisibility(LoadDisplayMode::Hidden, true);
     const auto *color = relations->GetProperty()->GetColor();
     expect(relations->GetVisibility() && relations->GetProperty()->GetLineWidth() == 1.0 &&
-               relations->GetProperty()->GetOpacity() == 0.52 &&
-               color[0] == 75.0 / 255.0 && color[1] == 104.0 / 255.0 && color[2] == 135.0 / 255.0,
+               relations->GetProperty()->GetOpacity() == 0.52 && color[0] == 75.0 / 255.0 && color[1] == 104.0 / 255.0 &&
+               color[2] == 135.0 / 255.0,
            "Coupling lines should be thin, translucent, and distinct from the constraint fill");
     auto *mapper = vtkPolyDataMapper2D::SafeDownCast(relations->GetMapper());
     auto *geometry = mapper ? mapper->GetInput() : nullptr;
@@ -826,7 +825,8 @@ Base, 1, 3
             const auto &reference = expected[step].frames.back().nodal;
             const auto &frame = actual.at(step).frames.back().nodal;
             for (std::size_t dof = 0; dof < reference.displacements.size(); ++dof)
-                expect(near(reference.displacements[dof], frame.displacements[dof]) && near(reference.reactions[dof], frame.reactions[dof]) &&
+                expect(near(reference.displacements[dof], frame.displacements[dof]) &&
+                           near(reference.reactions[dof], frame.reactions[dof]) &&
                            near(reference.rotations[dof], frame.rotations[dof]) &&
                            near(reference.reactionMoments[dof], frame.reactionMoments[dof]),
                        "Coupled results differed between solvers");
@@ -840,7 +840,7 @@ Base, 1, 3
             compare(dense, eigen);
     }
     auto nonlinear = model;
-    nonlinear.materialDatabase.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
+    nonlinear.matDatabase.materials[0].plasticity = MisesPlasticityData{{{100.0, 0.0}, {110.0, 0.1}}};
     const auto incremental = solveSteps(nonlinear, LinearStaticConstraintMethod::Reduction, linalg::MatrixStorage::Sparse,
                                         linalg::SparseSolverMethod::NativePcg);
     compare(eigen, incremental);
@@ -878,8 +878,7 @@ void checkStepResults(const std::filesystem::path &beamPath) {
                beamSteps.back().output.fields.displacement && beamSteps.back().output.fields.reaction &&
                beamSteps.back().output.fields.strain && beamSteps.back().output.fields.stress &&
                beamSteps.back().output.fields.reactionMoment && beam.model.kinematicCouplings.size() == 2 &&
-               beam.model.kinematicCouplings[0].referenceNode == 71256 &&
-               beam.model.kinematicCouplings[1].referenceNode == 71257 &&
+               beam.model.kinematicCouplings[0].referenceNode == 71256 && beam.model.kinematicCouplings[1].referenceNode == 71257 &&
                beam.model.kinematicCouplings[0].surfaceNodes.size() == beam.model.mesh.nodeSets.at("LEFT_FACE").size() &&
                beam.model.kinematicCouplings[1].surfaceNodes.size() == beam.model.mesh.nodeSets.at("RIGHT_FACE").size(),
            "Beam step, boundary or output data did not import");
@@ -964,8 +963,8 @@ U, RF
         throw std::runtime_error("Multi-step import failed: " + model.error);
     expect(model.model.steps.size() == 6 && model.model.steps[2].loads.size() == 1 && model.model.steps[3].loads.size() == 1,
            "OP=NEW did not replace and propagate the load");
-    const QByteArray legacyDeck = deck.left(deck.indexOf("*Boundary")) +
-                                  "*Boundary\nLeft, 1, 0.0\nLeft, 2, 0.0\nLeft, 3, 0.0\n*Load\nRight, 1, 2\n";
+    const QByteArray legacyDeck =
+        deck.left(deck.indexOf("*Boundary")) + "*Boundary\nLeft, 1, 0.0\nLeft, 2, 0.0\nLeft, 3, 0.0\n*Load\nRight, 1, 2\n";
     QFile legacyInput(directory.filePath(QStringLiteral("legacy.inp")));
     expect(legacyInput.open(QIODevice::WriteOnly) && legacyInput.write(legacyDeck) == legacyDeck.size(),
            "Could not write INP without a step");
@@ -973,8 +972,8 @@ U, RF
     auto legacy = reader.read(legacyInput.fileName().toStdWString());
     expect(legacy.success() && legacy.model.steps.size() == 1, "Missing default analysis step");
     auto &defaultStep = legacy.model.steps.front();
-    expect(defaultStep.name == "Step-1" && defaultStep.type() == AnalysisType::Static &&
-               defaultStep.loads.size() == 1 && defaultStep.boundaries.size() == 3,
+    expect(defaultStep.name == "Step-1" && defaultStep.type() == AnalysisType::Static && defaultStep.loads.size() == 1 &&
+               defaultStep.boundaries.size() == 3,
            "Legacy conditions did not import into Step-1");
     defaultStep.loads.front().magnitude = 3.0;
     defaultStep.boundaries.front().displacement = 0.01;
@@ -1016,7 +1015,8 @@ U, RF
     auto *meshWave = meshActors->GetNextActor();
     expect(meshActors->GetNumberOfItems() == 3 && meshWave && meshWave->GetVisibility(), "Enabling the wave did not show it");
     symbolScene.setEdgeWaveVisible(false);
-    expect(meshEdges && meshEdges->GetVisibility() && !meshWave->GetVisibility(), "Disabling the wave also hid the regular mesh edges");
+    expect(meshEdges && meshEdges->GetVisibility() && !meshWave->GetVisibility(),
+           "Disabling the wave also hid the regular mesh edges");
     expect(symbolScene.setEdgeWaveVisible(true) && meshWave->GetVisibility() &&
                symbolScene.renderer()->GetActors()->GetNumberOfItems() == 3,
            "Re-enabling the wave replaced or duplicated the geometry");
@@ -1049,25 +1049,25 @@ U, RF
     double tail[3], tip[3];
     loadData->GetPoint(ids[0], tail);
     loadData->GetPoint(ids[1], tip);
-    expect(std::abs(tip[0] - tail[0] - 0.07 * 2.0 / 3.204) < 1e-9,
-           "The positive load arrow has an incorrect direction or length");
+    expect(std::abs(tip[0] - tail[0] - 0.07 * 2.0 / 3.204) < 1e-9, "The positive load arrow has an incorrect direction or length");
     symbolScene.setConditionVisibility(LoadDisplayMode::Values, true);
     expect(loads->GetVisibility() && boundaries->GetVisibility() && values->GetVisibility() && !values->GetPickable(),
            "Value mode did not retain the arrows and independently show labels");
     auto *labelMapper = vtkLabelPlacementMapper::SafeDownCast(values->GetMapper());
     expect(labelMapper && labelMapper->GetInputConnection(0, 0), "Load value mapper is missing its input");
     auto *hierarchy = vtkPointSetToLabelHierarchy::SafeDownCast(labelMapper->GetInputConnection(0, 0)->GetProducer());
-    expect(hierarchy && labelMapper->GetShape() == vtkLabelPlacementMapper::NONE &&
-               labelMapper->GetBackgroundOpacity() == 0.0 && hierarchy->GetTextProperty()->GetBackgroundOpacity() == 0.0,
+    expect(hierarchy && labelMapper->GetShape() == vtkLabelPlacementMapper::NONE && labelMapper->GetBackgroundOpacity() == 0.0 &&
+               hierarchy->GetTextProperty()->GetBackgroundOpacity() == 0.0,
            "The force label should be floating text without a background");
     const auto systemTimes = QStandardPaths::locate(QStandardPaths::FontsLocation, QStringLiteral("timesi.ttf"));
     auto *font = hierarchy->GetTextProperty();
-    const bool expectedFont = systemTimes.isEmpty() ? font->GetFontFamily() == VTK_TIMES
-        : font->GetFontFamily() == VTK_FONT_FILE && QString::fromUtf8(font->GetFontFile()) == systemTimes;
+    const bool expectedFont = systemTimes.isEmpty()
+                                  ? font->GetFontFamily() == VTK_TIMES
+                                  : font->GetFontFamily() == VTK_FONT_FILE && QString::fromUtf8(font->GetFontFile()) == systemTimes;
     expect(expectedFont, "The force label did not select Times New Roman or its Times fallback");
     const auto *textColor = font->GetColor();
-    expect(font->GetFontSize() == 13 && font->GetItalic() && !font->GetShadow() &&
-               textColor[0] == 0.0 && textColor[1] == 0.0 && textColor[2] == 0.0,
+    expect(font->GetFontSize() == 13 && font->GetItalic() && !font->GetShadow() && textColor[0] == 0.0 && textColor[1] == 0.0 &&
+               textColor[2] == 0.0,
            "The load values should use small black italic text without a shadow");
     auto *labelInput = vtkPolyData::SafeDownCast(hierarchy->GetInputDataObject(0, 0));
     auto *labelText = labelInput ? vtkStringArray::SafeDownCast(labelInput->GetPointData()->GetAbstractArray("ForceLabel")) : nullptr;
@@ -1156,8 +1156,7 @@ U, RF
     expect(symbolScene.renderer()->GetActors2D()->GetNumberOfItems() == 0, "Clearing the scene left condition markers attached");
 
     const auto steps = solveSteps(model.model, LinearStaticConstraintMethod::Reduction);
-    expect(steps.size() == 6 && steps[0].frames.front().nodal.time == 2.0 &&
-               steps[0].frames.front().nodal.displacements[3] > 0.0 &&
+    expect(steps.size() == 6 && steps[0].frames.front().nodal.time == 2.0 && steps[0].frames.front().nodal.displacements[3] > 0.0 &&
                steps[0].frames.front().nodal.reactions.empty() && steps[0].frames.front().material.nodes.empty(),
            "Displacement-only step generated unrequested results");
     const auto &rf = steps[1].frames.front().nodal;
@@ -1177,8 +1176,8 @@ U, RF
     expect(loaded.size() == steps.size() && loaded[1].name == "Modify" && loaded[1].frames[0].nodal.reactions == rf.reactions &&
                loaded[2].frames[0].nodal.displacements.empty() &&
                loaded[2].frames[0].material.integrationPoints[0][0].strain == strain.integrationPoints[0][0].strain &&
-               !loaded[4].fields.strain && loaded[4].frames[0].material.nodes[0][6] != 0.0 &&
-               loaded[5].frames.empty(), "Selective named step results did not round-trip");
+               !loaded[4].fields.strain && loaded[4].frames[0].material.nodes[0][6] != 0.0 && loaded[5].frames.empty(),
+           "Selective named step results did not round-trip");
     expect(StepResultIO::load(outputPath, model.model.mesh, QByteArray(64, '0'), error).empty(),
            "Results accepted another INP fingerprint");
     auto invalid = steps;
@@ -1199,7 +1198,7 @@ U, RF
            "Switching steps kept an old contour array or omitted a requested array");
 
     auto explicitModel = model.model;
-    explicitModel.materialDatabase.materials.front().density = 1.0;
+    explicitModel.matDatabase.materials.front().density = 1.0;
     explicitModel.steps.resize(1);
     auto &explicitStep = explicitModel.steps.front();
     explicitStep.duration = 0.05;
@@ -1208,14 +1207,13 @@ U, RF
     explicitStep.output.frequency = 2;
     const auto explicitResults = solveSteps(explicitModel, LinearStaticConstraintMethod::Reduction);
     const auto &explicitFrames = explicitResults.front().frames;
-    expect(explicitFrames.size() >= 2 && explicitFrames.front().nodal.time == 0.0 &&
-               explicitFrames.back().nodal.time == 0.05 &&
+    expect(explicitFrames.size() >= 2 && explicitFrames.front().nodal.time == 0.0 && explicitFrames.back().nodal.time == 0.05 &&
                explicitFrames.back().nodal.reactions.size() == 3 * explicitModel.mesh.nodes.size() &&
                explicitFrames.back().nodal.displacements.empty() && explicitFrames.back().material.nodes.empty(),
            "Explicit dynamics did not record the requested reactions at the requested frames");
 
     auto plastic = model.model;
-    plastic.materialDatabase.materials.front().plasticity = MisesPlasticityData{{{1.0, 0.0}, {1.2, 0.1}}};
+    plastic.matDatabase.materials.front().plasticity = MisesPlasticityData{{{1.0, 0.0}, {1.2, 0.1}}};
     plastic.steps.resize(2);
     auto &loading = plastic.steps[0];
     loading.loads.clear();
@@ -1229,9 +1227,8 @@ U, RF
     unloading.output.frequency = 3;
     const auto plasticResults = solveSteps(plastic, LinearStaticConstraintMethod::Reduction);
     const auto &unloadedFrames = plasticResults[1].frames;
-    expect(plasticResults[0].frames.empty() && unloadedFrames.front().nodal.time == 0.0 &&
-               unloadedFrames.back().nodal.time == 1.0 && unloadedFrames[1].nodal.time > 0.2 &&
-               std::abs(unloadedFrames.back().nodal.reactions[0]) > 0.01,
+    expect(plasticResults[0].frames.empty() && unloadedFrames.front().nodal.time == 0.0 && unloadedFrames.back().nodal.time == 1.0 &&
+               unloadedFrames[1].nodal.time > 0.2 && std::abs(unloadedFrames.back().nodal.reactions[0]) > 0.01,
            "Plastic state did not survive a step with suppressed output, or frame sampling was incorrect");
 }
 

@@ -627,7 +627,8 @@ void MainWindow::updateResultDisplay() {
     const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
     const auto title = (legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle).toUtf8();
     const auto *step = currentModel_.primaryStep();
-    if (!step || !viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(step->type()))) {
+    if (!step ||
+        !viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(step->type()))) {
         viewport_->clearContour();
         viewResultsAction_->setChecked(false);
         appendLog(tr("无法显示结果数组 %1").arg(QString::fromLatin1(array)));
@@ -934,7 +935,7 @@ void MainWindow::onSolve() {
     auto constraintMethod = LinearStaticConstraintMethod::Reduction;
     auto matrixStorage = linalg::MatrixStorage::Sparse;
     auto sparseMethod = linalg::SparseSolverMethod::EigenCholesky;
-    const bool nonlinearStatic = type == AnalysisType::Static && currentModel_.materialDatabase.hasPlasticity();
+    const bool nonlinearStatic = type == AnalysisType::Static && currentModel_.matDatabase.hasPlasticity();
     if (nonlinearStatic)
         selectedMethod = tr("增量非线性静力 · Newton · 约化法");
     if (type == AnalysisType::Static) {

@@ -8,23 +8,22 @@
 #include <stdexcept>
 
 std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod, linalg::MatrixStorage storage,
-                                  linalg::SparseSolverMethod sparseMethod) {
+                                   linalg::SparseSolverMethod sparseMethod) {
     if (model.steps.empty())
         throw std::invalid_argument("模型缺少分析步");
     const auto first = model.steps.begin();
     const auto last = model.steps.end();
-    const auto executable = std::count_if(first, last, [](const AnalysisStep &step) { return step.type() != AnalysisType::Frequency; });
-    const bool explicitDynamics = std::any_of(first, last, [](const AnalysisStep &step) {
-        return step.type() == AnalysisType::ExplicitDynamics;
-    });
+    const auto executable =
+        std::count_if(first, last, [](const AnalysisStep &step) { return step.type() != AnalysisType::Frequency; });
+    const bool explicitDynamics =
+        std::any_of(first, last, [](const AnalysisStep &step) { return step.type() == AnalysisType::ExplicitDynamics; });
     if (executable == 0)
         throw std::invalid_argument("当前没有可求解的分析步，暂不支持模态求解");
     if (explicitDynamics && executable != 1)
         throw std::invalid_argument("显式动力求解目前仅支持一个动力步");
-    const bool plastic = model.materialDatabase.hasPlasticity();
-    if (plastic && std::any_of(first, last, [](const AnalysisStep &step) {
-            return step.type() == AnalysisType::Static && step.isPerturbation();
-        }))
+    const bool plastic = model.matDatabase.hasPlasticity();
+    if (plastic && std::any_of(first, last,
+                               [](const AnalysisStep &step) { return step.type() == AnalysisType::Static && step.isPerturbation(); }))
         throw std::invalid_argument("暂不支持含塑性材料的静力扰动步");
 
     std::optional<AnalysisProblemBuilder> builder;
@@ -56,9 +55,9 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                 }
             };
             if (const auto *dynamics = std::get_if<ExplicitDynamicsStep>(&step->parameters)) {
-                auto solution = ExplicitDynamicsSolver{}.solve(builder->buildExplicitDynamicsProblem(), step->duration,
-                                                               dynamics->timeIncrement, step->output.intervals.value_or(120),
-                                                               fields, step->output.frequency);
+                auto solution =
+                    ExplicitDynamicsSolver{}.solve(builder->buildExplicitDynamicsProblem(), step->duration, dynamics->timeIncrement,
+                                                   step->output.intervals.value_or(120), fields, step->output.frequency);
                 appendHistory(solution.frames, solution.elasticFrames, 0.0);
             } else if (plastic) {
                 if (!nonlinearContext)
@@ -74,7 +73,7 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                 if (parameters.maximumIncrement)
                     options.initialIncrement = std::min(options.initialIncrement, *parameters.maximumIncrement / step->duration);
                 options.minimumIncrement = parameters.minimumIncrement ? *parameters.minimumIncrement / step->duration
-                                                                        : std::min(options.minimumIncrement, options.initialIncrement);
+                                                                       : std::min(options.minimumIncrement, options.initialIncrement);
                 options.outputFrequency = step->output.frequency.value_or(1);
                 options.fields = fields;
                 auto solution = NonlinearStaticSolver{}.solve(*nonlinearContext, builder->nodalForces(),
@@ -87,8 +86,8 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
                     linearSystem->originalRhs = builder->nodalForces();
                     linearSystem->prescribedValues = builder->prescribedDisplacements();
                 }
-                const auto &solution = linearSolver.solve(*linearSystem, LinearStaticAlgorithm::Cholesky, constraintMethod, fields,
-                                                          sparseMethod);
+                const auto &solution =
+                    linearSolver.solve(*linearSystem, LinearStaticAlgorithm::Cholesky, constraintMethod, fields, sparseMethod);
                 if (fields.any()) {
                     auto &frame = result.frames.emplace_back();
                     frame.nodal.time = step->isPerturbation() ? 0.0 : step->duration;

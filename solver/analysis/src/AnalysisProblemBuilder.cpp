@@ -78,7 +78,7 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
     }
     // 02. 构建材料名->材料地址映射表
     std::unordered_map<std::string, const MaterialData *> materialsByName;
-    const auto &database = model.materialDatabase;
+    const auto &database = model.matDatabase;
     hasPlasticity_ = database.hasPlasticity();
     for (const auto &data : database.materials) {
         if (!materialsByName.emplace(data.name, &data).second)  // 检查材料名是否重复
@@ -113,8 +113,8 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
                 if (record.formulation == ElementFormulation::C3D8)
                     addElement(std::make_unique<C3D8Element>(std::move(nodes), std::move(material)), record.id);
                 else if (record.formulation == ElementFormulation::C3D8R)
-                    addElement(std::make_unique<C3D8Element>(std::move(nodes), std::move(material),
-                                                           C3D8Element::Integration::Reduced), record.id);
+                    addElement(std::make_unique<C3D8Element>(std::move(nodes), std::move(material), C3D8Element::Integration::Reduced),
+                               record.id);
                 else if (record.formulation == ElementFormulation::C3D4)
                     addElement(std::make_unique<C3D4Element>(std::move(nodes), std::move(material)), record.id);
                 else
@@ -144,7 +144,7 @@ void AnalysisProblemBuilder::setStepConditions(const FEModel &model, const Analy
 }
 
 void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, const std::vector<NodalLoad> &loads,
-                                                        const std::vector<NodalBoundary> &boundaries) {
+                                                       const std::vector<NodalBoundary> &boundaries) {
     if (kinematicDofs_ && analysisType_ == AnalysisType::ExplicitDynamics)
         throw std::invalid_argument("Kinematic coupling is currently supported for static analysis only");
     const auto size = kinematicDofs_ ? kinematicDofs_->independentSize() : globalDofCount();
@@ -159,8 +159,8 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, con
         if (!load.amplitudeName.empty()) {
             if (analysisType_ != AnalysisType::ExplicitDynamics)
                 throw std::invalid_argument("Nodal load amplitudes require an explicit dynamics step");
-            const auto amplitude = model.smoothStepAmplitudes.find(load.amplitudeName);
-            if (amplitude == model.smoothStepAmplitudes.end())
+            const auto amplitude = model.amplitudes.find(load.amplitudeName);
+            if (amplitude == model.amplitudes.end())
                 throw std::invalid_argument("Unknown smooth step amplitude: " + load.amplitudeName);
             const auto [index, inserted] = amplitudeLoadIndices.try_emplace(load.amplitudeName, timeDependentLoads_.size());
             if (inserted)

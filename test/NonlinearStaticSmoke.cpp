@@ -1,14 +1,15 @@
 #include "AbaqusInpReader.h"
 #include "AnalysisProblemBuilder.h"
-#include "MisesPlasticity.h"
 #include "C3D8Element.h"
 #include "LinearStaticSolver.h"
+#include "MisesPlasticity.h"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 
 void expect(bool condition, const char *message) {
-    if (!condition) throw std::runtime_error(message);
+    if (!condition)
+        throw std::runtime_error(message);
 }
 void near(double actual, double expected, double tolerance, const char *message) {
     if (!std::isfinite(actual) || std::abs(actual - expected) > tolerance)
@@ -20,8 +21,7 @@ class CubicMaterial : public Material3D {
 public:
     CubicMaterial() : elastic_(computeIsotropicElasticMatrix({1000, 0})) {}
     const linalg::Matrix<6, 6> &initialElasticMatrix() const override { return elastic_; }
-    void integrate(const MaterialPointState &, const linalg::Vector<6> &strain, double,
-                   MaterialPointState &trial) const override {
+    void integrate(const MaterialPointState &, const linalg::Vector<6> &strain, double, MaterialPointState &trial) const override {
         trial = {};
         trial.fields.strain = strain;
         trial.tangent = elastic_;
@@ -33,6 +33,7 @@ public:
             }
         }
     }
+
 private:
     linalg::Matrix<6, 6> elastic_;
 };
@@ -53,8 +54,8 @@ void materialTest() {
         material.integrate(committed, plus, 0.1, a);
         material.integrate(committed, minus, 0.1, b);
         for (std::size_t row = 0; row < 6; ++row)
-            near(trial.tangent[row][col], (a.fields.stress[row] - b.fields.stress[row]) / 2e-8,
-                 1e-3, "Inconsistent plastic algorithmic tangent");
+            near(trial.tangent[row][col], (a.fields.stress[row] - b.fields.stress[row]) / 2e-8, 1e-3,
+                 "Inconsistent plastic algorithmic tangent");
     }
     MisesPlasticityMaterial piecewise({210000, 0.3}, {{{250, 0}, {260, 0.001}, {270, 0.003}}});
     MaterialPointState large;
@@ -77,7 +78,11 @@ int main(int argc, char **argv) {
         const AnalysisProblemBuilder builder(read.model);
         const auto problem = builder.buildNonlinearStaticProblem();
         bool linearRejected = false;
-        try { builder.buildLinearStaticSystem(); } catch (const std::invalid_argument &) { linearRejected = true; }
+        try {
+            builder.buildLinearStaticSystem();
+        } catch (const std::invalid_argument &) {
+            linearRejected = true;
+        }
         expect(linearRejected, "Linear solver silently accepted plasticity");
         NonlinearStaticSolver solver;
         const auto loaded = solver.solve(context, problem.loads, problem.prescribedDisplacements);
@@ -86,7 +91,8 @@ int main(int argc, char **argv) {
         near(context.displacements[3], loadedDisplacement, 1e-9, "Plastic cube axial displacement");
         near(loaded.materialFrames.back().integrationPoints[0][0].stress[0], 260, 1e-6, "Axial stress");
         double reaction = 0;
-        for (std::size_t i = 0; i < loaded.reactions.size(); i += 3) reaction += loaded.reactions[i];
+        for (std::size_t i = 0; i < loaded.reactions.size(); i += 3)
+            reaction += loaded.reactions[i];
         near(reaction, -260, 1e-6, "Reaction equilibrium");
         near(context.time, 1, 1e-12, "Loading pseudo time");
         const auto unloaded = solver.solve(context, linalg::VectorX(24, 0.0), problem.prescribedDisplacements);
@@ -97,7 +103,7 @@ int main(int argc, char **argv) {
             expect(unloaded.frames[i].time > unloaded.frames[i - 1].time, "Continuation frame times not increasing");
         // 线弹性通过同一增量流程，应与全量线性求解一致。
         auto elasticModel = read.model;
-        elasticModel.materialDatabase.materials[0].plasticity.reset();
+        elasticModel.matDatabase.materials[0].plasticity.reset();
         AnalysisProblemBuilder elasticBuilder(elasticModel);
         const auto elasticProblem = elasticBuilder.buildNonlinearStaticProblem();
         AnalysisContext elasticContext(elasticProblem);
@@ -109,7 +115,8 @@ int main(int argc, char **argv) {
         // 全指定位移加载，也必须积分材料并产生正确反力。
         auto prescribedProblem = problem;
         prescribedProblem.loads.assign(24, 0.0);
-        for (std::size_t i = 0; i < 24; ++i) prescribedProblem.prescribedDisplacements[i] = loaded.frames.back().displacements[i];
+        for (std::size_t i = 0; i < 24; ++i)
+            prescribedProblem.prescribedDisplacements[i] = loaded.frames.back().displacements[i];
         AnalysisContext prescribedContext(prescribedProblem);
         const auto prescribed = solver.solve(prescribedContext, prescribedProblem.loads, prescribedProblem.prescribedDisplacements);
         near(prescribed.materialFrames.back().integrationPoints[0][0].stress[0], 260, 1e-6,
@@ -120,8 +127,11 @@ int main(int argc, char **argv) {
         options.minimumIncrement = 1;
         options.maxIterations = 1;
         bool rejected = false;
-        try { solver.solve(failed, problem.loads, problem.prescribedDisplacements, options); }
-        catch (const std::runtime_error &) { rejected = true; }
+        try {
+            solver.solve(failed, problem.loads, problem.prescribedDisplacements, options);
+        } catch (const std::runtime_error &) {
+            rejected = true;
+        }
         expect(rejected, "Expected nonlinear convergence failure");
         near(failed.time, 0, 0, "Failed increment advanced time");
         near(failed.displacements[3], 0, 0, "Failed increment changed displacements");
