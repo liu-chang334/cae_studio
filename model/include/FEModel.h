@@ -67,10 +67,12 @@ struct AnalysisStep {
     AnalysisType type() const {
         return std::visit([](const auto &params) { return params.type; }, parameters);
     }
-
+    /// @brief 判断当前分析步是否属于扰动分析步
     bool isPerturbation() const {
+        // 静力分析根据扰动标志判断
         if (const auto *params = std::get_if<StaticStep>(&parameters))
             return params->perturbation;
+        // 模态分析属于扰动分析
         return type() == AnalysisType::Frequency;
     }
 };

@@ -22,6 +22,14 @@ struct StepResult {
     std::vector<FieldResultFrame> frames;  // 逐帧结果
 };
 
+/**
+ * @brief 有限元分析统一入口, 负责各分析步求解类型分派
+ * @param model 有限元模型
+ * @param constraintMethod 约束处理方法
+ * @param storage 矩阵存储方式
+ * @param sparseMethod 稀疏求解器方法
+ * @return 各分析步结果
+ */
 std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod,
                                    linalg::MatrixStorage storage = linalg::MatrixStorage::Sparse,
                                    linalg::SparseSolverMethod sparseMethod = linalg::SparseSolverMethod::EigenCholesky);

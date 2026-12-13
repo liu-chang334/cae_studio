@@ -67,6 +67,7 @@ std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const Materi
 }
 
 AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
+    // 获取模型的主分析步,并初始化计算模型的分析类型
     const auto *step = model.primaryStep();
     analysisType_ = step ? step->type() : AnalysisType::Static;
     // 01. 构建节点源id->连续0-based节点索引映射表
