@@ -5,7 +5,8 @@
 - [2. 结果反序列化-\>显示云图](#2-结果反序列化-显示云图)
   - [2.1. 时序图](#21-时序图)
   - [2.2. 结果反序列化核心代码](#22-结果反序列化核心代码)
-- [3. 数据组织关系图](#3-数据组织关系图)
+- [3. 计算数据组织关系图](#3-计算数据组织关系图)
+- [结果数据组织关系图](#结果数据组织关系图)
 - [4. 求解流程](#4-求解流程)
   - [4.1. 入口与分析步分派](#41-入口与分析步分派)
   - [4.2. 静力分析](#42-静力分析)
@@ -31,7 +32,7 @@ sequenceDiagram
     W->>S: 调solveSteps(model, ...)
     S-->>W: 返回结果steps
     W->>IO: 调StepResultIO::save(outputPath,...)
-    IO-->>W: 保存成功返回true
+    IO-->>W: 结果文件保存成功返回true
     W--)UI: 后台任务结束,通知界面
 ```
 
@@ -84,7 +85,7 @@ sequenceDiagram
     participant V as 网格视口<br/>MeshViewport
     U->>UI: 查看结果<br/>MainWindow::showResultOptions()
     UI->>UI: 切换到后处理工作区<br/>switchWorkspace(Workspace::Postprocess)
-    UI->>UI: 加载已保存的结果<br/>loadSavedResults()
+    UI->>UI: 加载已保存的结果文件<br/>loadSavedResults()
     UI->>IO: 读取并反序列化结果<br/>StepResultIO::load(resultFilePath_, ...)
     IO-->>UI: 返回各分析步结果,存入 resultSteps_
     UI->>UI: 准备显示所选分析步<br/>showResultStep()
@@ -195,7 +196,7 @@ void transferFields(Frame &frame, const ResultFields &fields, Vector vector, Com
 }
 ```
 
-## 3. 数据组织关系图
+## 3. 计算数据组织关系图
 
 ```mermaid
 classDiagram
@@ -246,32 +247,177 @@ classDiagram
     FEModel *-- "0..*" KinematicCoupling : kinematicCouplings 耦合约束集合
 ```
 
+## 结果数据组织关系图
+
+`solveSteps()` 按分析步顺序返回 `std::vector<StepResult>`
+
+后处理时，`StepResultIO::load()` 将同一结构的结果读入 `MainWindow::resultSteps_`。
+
+```mermaid
+classDiagram
+    direction TB
+    MainWindow *-- "0..*" StepResult : resultSteps_ 分析步结果
+    StepResult : string name 分析步名称
+    StepResult *-- "1" ResultFields : fields 输出字段开关
+    StepResult *-- "0..*" FieldResultFrame : frames 按时间排列
+
+    ResultFields : bool displacement 位移
+    ResultFields : bool reaction 反力
+    ResultFields : bool rotation 转角
+    ResultFields : bool reactionMoment 反力矩
+    ResultFields : bool strain 应变
+    ResultFields : bool stress 应力
+    ResultFields : +any() bool
+    ResultFields : +material() bool
+
+    FieldResultFrame : 单帧结果
+    FieldResultFrame *-- "1" DisplacementFrame : nodal 节点结果
+    FieldResultFrame *-- "1" ElasticResultFrame : material 积分点结果
+
+    DisplacementFrame : double time 步内时间
+    DisplacementFrame : VectorX displacements 位移
+    DisplacementFrame : VectorX reactions 反力
+    DisplacementFrame : VectorX rotations 转角
+    DisplacementFrame : VectorX reactionMoments 反力矩
+
+    ElasticResultFrame : double time 步内时间
+    ElasticResultFrame *-- "0..*" NodalStressStrainValues : nodes[i] 节点
+    ElasticResultFrame *-- "0..*" IntegrationPointState : integrationPoints[e][p] 积分点
+
+    NodalStressStrainValues : double[12] 前六项应变 后六项应力
+    IntegrationPointState : double[6] stress 应力
+    IntegrationPointState : double[6] strain 应变
+```
+
+- **分析步与帧** 启用输出时，线性静力保存一帧，非线性静力和显式动力按输出计划保存多帧。
+- **节点结果** 每个启用的节点向量按网格节点顺序存储，每个节点占三个分量。例如，节点索引 `i` 的 X 向位移为 `frame.nodal.displacements[3 * i]`。
+- **积分点结果** 请求应变或应力时，`fields.material()` 为真，`material.time` 与 `nodal.time` 一致。`e` 是网格单元索引，`p` 是单元内积分点索引。`ElementStatesManager::snapshot()` 将积分点结果外推到节点，对共享节点取相邻单元贡献的平均值，写入 `nodes[i]`。
+
 ## 4. 求解流程
 
 ### 4.1. 入口与分析步分派
 
+#### 4.1.1. 从打开模型到保存结果文件
+
 ```mermaid
-flowchart TD
-    A["AbaqusInpReader::read()<br/>读取模型与分析步"] --> B["MainWindow::onSolve()<br/>选择求解器，核对文件指纹"]
-    B --> C["QtConcurrent::run()<br/>启动后台任务"]
-    C --> D{"solveSteps()<br/>分析步组合有效？"}
-    D -->|否| E["MainWindow::appendLog()<br/>显示错误"]
-    D -->|是| F["AnalysisProblemBuilder(model)<br/>构建单元，设置首步条件"]
-    F --> G{"solveSteps() · std::get_if()<br/>当前步类型？"}
-    G -->|显式动力| H["ExplicitDynamicsSolver::solve()<br/>中心差分积分"]
-    G -->|静力| I{"matDatabase.hasPlasticity()<br/>材料库含塑性？"}
-    I -->|否| J["LinearStaticSolver::solve()<br/>求解线弹性位移"]
-    I -->|是| K["NonlinearStaticSolver::solve()<br/>增量求解静力平衡"]
-    H --> L["results.push_back()<br/>汇入本步 StepResult"]
-    J --> L
-    K --> L
-    L --> M{"solveSteps()<br/>还有可求解步？"}
-    M -->|是| N["setStepConditions()<br/>更新载荷和边界条件"]
-    N --> G
-    M -->|否| O["StepResultIO::save()<br/>保存全部分析步结果"]
+---
+config:
+  theme: base
+  layout: dagre
+  htmlLabels: false
+  themeVariables:
+    fontSize: "14px"
+    fontFamily: "Microsoft YaHei, sans-serif"
+    lineColor: "#64748b"
+    edgeLabelBackground: "#ffffff"
+    primaryTextColor: "#24364b"
+  flowchart:
+    subGraphTitleMargin: { top: 4, bottom: 6 }
+    nodeSpacing: 18
+    rankSpacing: 21
+    padding: 7
+    wrappingWidth: 260
+    curve: basis
+---
+flowchart TB
+    subgraph OpenFile["MainWindow::onOpenFile()"]
+        direction LR
+        Open("getItem() 选择模式<br/>getExistingDirectory() 选择目录")
+        Read("AbaqusInpReader::read()<br/>读取 INP")
+        Store("std::move(readResult.model)<br/>写入 currentModel_")
+        Open --> Read
+        Read -->|校验并建网格| Store
+    end
+
+    subgraph OnSolve["MainWindow::onSolve()"]
+        direction TB
+        Prepare("fingerprint() 核对指纹<br/>connect() 注册完成回调")
+        Prepare --> Submit("QtConcurrent::run()<br/>按值捕获模型、路径和文件指纹")
+        subgraph Run["后台任务 · 线程池"]
+            direction LR
+            Solve("solveSteps()<br/>求解各分析步")
+            Save("StepResultIO::save()<br/>保存结果")
+            File[("resultFilePath_<br/>同名 .results 文件")]
+            Solve -->|steps| Save
+            Save -->|成功| File
+        end
+        Submit -->|提交任务| Run
+        Submit -->|返回 QFuture| Track("watcher->setFuture()<br/>界面线程跟踪任务")
+    end
+    OpenFile -->|点击求解| OnSolve
+
+    classDef model fill:#e3f0ff,stroke:#6094c9,color:#123f6d
+    classDef solver fill:#ede9ff,stroke:#9176ce,color:#472a81
+    classDef result fill:#dcf5eb,stroke:#40977f,color:#105744
+    class Open,Read,Store model
+    class Prepare,Track model
+    class Submit,Solve solver
+    class Save,File result
+    style OpenFile fill:#f1f7ff,stroke:#93b6df,color:#183d69
+    style OnSolve fill:#f7f9fc,stroke:#aabbd0,color:#203853
+    style Run fill:#f7f5ff,stroke:#b0a0dd,color:#48347c
 ```
 
-`solveSteps()` 跳过模态步，要求至少一个可求解步。显式动力仅支持单个可求解步，静力扰动要求材料库无塑性。单步异常会附上步名并返回界面。[MainWindow.cpp](ui/src/MainWindow.cpp) · [StepAnalysis.cpp](solver/analysis/src/StepAnalysis.cpp) · [AnalysisProblemBuilder.cpp](solver/analysis/src/AnalysisProblemBuilder.cpp)
+#### 4.1.2. solveSteps() 内部流程
+
+```mermaid
+---
+config:
+  theme: base
+  layout: dagre
+  htmlLabels: false
+  themeVariables:
+    fontSize: "14px"
+    fontFamily: "Microsoft YaHei, sans-serif"
+    lineColor: "#64748b"
+    edgeLabelBackground: "#ffffff"
+    primaryTextColor: "#24364b"
+  flowchart:
+    subGraphTitleMargin: { top: 4, bottom: 6 }
+    nodeSpacing: 18
+    rankSpacing: 16
+    padding: 7
+    wrappingWidth: 280
+    curve: basis
+---
+flowchart TB
+    subgraph Steps["solveSteps()"]
+        direction TB
+        Check("std::count_if() · std::any_of()<br/>检查分析步组合")
+        Check -->|无效| Error("抛出 std::invalid_argument")
+        Check -->|有效| Next{{"step->type() != AnalysisType::Frequency<br/>遍历非模态分析步"}}
+        Next -->|遍历结束| Return(["返回 results"])
+        Next -->|取当前步| First{{"if (!builder)<br/>首次构建？"}}
+        First -->|是| Build("builder.emplace(model)<br/>创建单元，设置首步条件")
+        First -->|否| Update("setStepConditions()<br/>更新载荷和边界条件")
+        Build --> Dispatch{{"std::get_if() · hasPlasticity()<br/>按步类型与材料分派"}}
+        Update --> Dispatch
+
+        Dispatch -->|静力 · 无塑性| Linear("LinearStaticSolver::solve()<br/>线弹性求解")
+        Dispatch -->|静力 · 含塑性| Nonlinear("NonlinearStaticSolver::solve()<br/>Newton 增量迭代")
+        Dispatch -->|显式动力| Dynamic("ExplicitDynamicsSolver::solve()<br/>中心差分积分")
+        Linear --> Single("result.frames.emplace_back()<br/>按需写入单帧")
+        Nonlinear --> History("appendHistory()<br/>按帧合并节点与材料结果")
+        Dynamic --> History
+        Single --> Collect("results.push_back()<br/>汇入本步 StepResult")
+        History --> Collect
+        Collect --> Next
+    end
+
+    classDef model fill:#e3f0ff,stroke:#6094c9,color:#123f6d
+    classDef solver fill:#ede9ff,stroke:#9176ce,color:#472a81
+    classDef result fill:#dcf5eb,stroke:#40977f,color:#105744
+    classDef decision fill:#fff1cf,stroke:#ce943c,color:#77450c
+    classDef failure fill:#ffeaeb,stroke:#d8757c,color:#902c3a
+    class Check,Build,Update model
+    class Next,First,Dispatch decision
+    class Linear,Nonlinear,Dynamic solver
+    class Single,History,Collect,Return result
+    class Error failure
+    style Steps fill:#f7f9fc,stroke:#aabbd0,color:#203853
+```
+
+`solveSteps()` 跳过模态步，要求至少一个可求解步。显式动力仅支持单个可求解步，静力扰动要求材料库无塑性。单步异常会附上步名并返回界面。
 
 ### 4.2. 静力分析
 

@@ -35,9 +35,13 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 private slots:
-    void onOpenFile();  // 打开模型文件
-    void onSolve();  // 求解
-    void showResultOptions();  // 查看结果
+    /// @brief 打开模型文件
+    void onOpenFile();
+    /// @brief 求解分析
+    void onSolve();
+    /// @brief 查看结果
+    void showResultOptions();
+    /// @brief 更新结果显示
     void updateResultDisplay();
 
 private:
@@ -60,6 +64,7 @@ private:
     void syncModelStepToResult();
     bool switchWorkspace(Workspace workspace);
     void updateActionStates();
+    /// @brief 加载已保存的结果文件
     bool loadSavedResults();
     /// @brief 切换分析步时更新结果界面
     /// @return 是否成功切换
