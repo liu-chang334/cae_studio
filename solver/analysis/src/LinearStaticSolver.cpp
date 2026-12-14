@@ -182,18 +182,17 @@ const LinearStaticResult &LinearStaticSolver::solve(const RawLinearSystem &syste
         throw std::invalid_argument("Unsupported linear static algorithm");
     if (constraintMethod != LinearStaticConstraintMethod::Reduction && constraintMethod != LinearStaticConstraintMethod::Penalty)
         throw std::invalid_argument("Unsupported linear static constraint method");
-    const auto *dense = std::get_if<linalg::MatrixX>(&system.originalCoefficientMatrix);
+    const auto *dense = std::get_if<linalg::MatrixX>(&system.originalCoefficientMatrix);  // 获取矩阵存储方法
     const auto sparse = dense ? nullptr : std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
     if (!dense && !sparse)
         throw std::invalid_argument("Sparse system requires a coefficient matrix");
-    const auto indices = collectConstraintIndices(system, dense ? dense->rows() : sparse->rows(),
-                                                  dense ? dense->cols() : sparse->cols());
+    const auto indices =
+        collectConstraintIndices(system, dense ? dense->rows() : sparse->rows(), dense ? dense->cols() : sparse->cols());
     linalg::VectorX displacements;
     if (dense) {
         sparseFactorization_.reset();
-        displacements = constraintMethod == LinearStaticConstraintMethod::Reduction
-            ? solveDenseByReduction(*dense, system, indices)
-            : solveDenseByPenalty(*dense, system, indices);
+        displacements = constraintMethod == LinearStaticConstraintMethod::Reduction ? solveDenseByReduction(*dense, system, indices)
+                                                                                    : solveDenseByPenalty(*dense, system, indices);
     } else {
         if (!sparseFactorization_ || sparseFactorization_->original != sparse ||
             sparseFactorization_->constraintMethod != constraintMethod || sparseFactorization_->sparseMethod != sparseMethod ||

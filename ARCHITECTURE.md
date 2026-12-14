@@ -424,23 +424,71 @@ flowchart TB
 #### 4.2.1. 线弹性静力
 
 ```mermaid
-flowchart TD
-    A{"solveSteps()<br/>首次装配？"} -->|是| B["buildLinearStaticSystem()<br/>装配刚度 K，按需投影耦合自由度"]
-    A -->|否| C["nodalForces()、prescribedDisplacements()<br/>复用 K，更新载荷和指定位移"]
-    B --> D["LinearStaticSolver::solve()<br/>校验算法与约束选项"]
-    C --> D
-    D --> E["collectConstraintIndices()<br/>划分自由与受约束自由度"]
-    E --> F{"solve() · std::get_if()<br/>矩阵存储方式？"}
-    F -->|稠密| G{"solve() · constraintMethod<br/>约束方法？"}
-    G -->|约化法| H["solveDenseByReduction()<br/>消去指定位移，解约化方程"]
-    G -->|乘大数法| I["solveDenseByPenalty()<br/>加入罚项，解修正方程"]
-    F -->|稀疏| J["SparseFactorization::solve()<br/>按约化法或乘大数法求解"]
-    H --> K["solve()<br/>按需由 Ku − F 求约束反力"]
-    I --> K
-    J --> K
-    K --> L["expandDisplacements()、expandReactions()<br/>有耦合时恢复节点结果"]
-    L --> M["updateTrial() → commit() → snapshot()<br/>按需计算应力和应变"]
-    M --> N["result.frames.emplace_back()<br/>启用输出时写入一帧"]
+---
+config:
+  theme: base
+  layout: dagre
+  htmlLabels: false
+  themeVariables:
+    fontSize: "14px"
+    fontFamily: "Microsoft YaHei, sans-serif"
+    lineColor: "#64748b"
+    edgeLabelBackground: "#ffffff"
+    primaryTextColor: "#24364b"
+  flowchart:
+    subGraphTitleMargin: { top: 4, bottom: 6 }
+    nodeSpacing: 18
+    rankSpacing: 16
+    padding: 7
+    wrappingWidth: 280
+    curve: basis
+---
+flowchart TB
+    subgraph Steps["solveSteps() · 线弹性静力分支"]
+        direction TB
+        First{{"if (!linearSystem)<br/>首次装配？"}}
+        First -->|是| Build("buildLinearStaticSystem(storage)<br/>装配刚度 K，按需投影耦合自由度")
+        First -->|否| Update("nodalForces() · prescribedDisplacements()<br/>复用 K，更新载荷和指定位移")
+
+        subgraph Solver["LinearStaticSolver::solve()"]
+            direction TB
+            Check("校验算法与约束选项<br/>collectConstraintIndices() 划分自由度")
+            Check --> Method{{"if (dense) · constraintMethod<br/>按矩阵存储和约束方法分派"}}
+            Method -->|稠密 · 约化法| Reduction("solveDenseByReduction()<br/>消去指定位移，解约化方程")
+            Method -->|稠密 · 乘大数法| Penalty("solveDenseByPenalty()<br/>加入罚项，解修正方程")
+            Method -->|稀疏 · 约化法| SparseReduction("SparseFactorization::solve()<br/>解约化方程，回填自由位移")
+            Method -->|稀疏 · 乘大数法| SparsePenalty("SparseFactorization::solve()<br/>求解加罚后的稀疏方程")
+
+            subgraph Recovery["按需恢复结果"]
+                direction LR
+                Reaction("Ku − F<br/>计算约束反力")
+                Expand("expandDisplacements()<br/>expandReactions()<br/>恢复耦合节点结果")
+                Material("updateTrial() → commit()<br/>snapshot() 提取应力应变")
+                Reaction --> Expand --> Material
+            end
+
+            Reduction --> Recovery
+            Penalty --> Recovery
+            SparseReduction --> Recovery
+            SparsePenalty --> Recovery
+        end
+
+        Build --> Solver
+        Update --> Solver
+        Solver -->|"fields.any()"| Frame("result.frames.emplace_back()<br/>写入单帧，设置步内时间")
+    end
+
+    classDef model fill:#e3f0ff,stroke:#6094c9,color:#123f6d
+    classDef solver fill:#ede9ff,stroke:#9176ce,color:#472a81
+    classDef result fill:#dcf5eb,stroke:#40977f,color:#105744
+    classDef decision fill:#fff1cf,stroke:#ce943c,color:#77450c
+    class First,Method decision
+    class Build,Update,Check model
+    class Reduction,Penalty,SparseReduction,SparsePenalty solver
+    class Reaction,Expand,Material,Frame result
+    style Steps fill:#f7f9fc,stroke:#aabbd0,color:#203853
+    style Solver fill:#f7f5ff,stroke:#b0a0dd,color:#48347c
+    style Recovery fill:#f1faf6,stroke:#91c9b6,color:#105744
 ```
 
 稠密分支调用 `linalg::solveCholesky()`。稀疏分支用 Eigen Cholesky 或自编 PCG，刚度、约束自由度集合和求解选项一致时复用分解或预处理。反力取自原始方程。普通步记录步末时间，扰动步记录 `0`。[LinearStaticSolver.cpp](solver/analysis/src/LinearStaticSolver.cpp)

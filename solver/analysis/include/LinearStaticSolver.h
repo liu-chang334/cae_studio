@@ -42,10 +42,11 @@ public:
      * @param system 施加位移边界条件前的完整线性系统及各自由度的指定位移
      * @param algorithm 线性静力求解算法
      * @param constraintMethod 约束条件处理方法
+     * @param fields 结果字段开关
+     * @param sparseMethod 稀疏求解器方法
      * @return 求解结果
      */
-    const LinearStaticResult &solve(const RawLinearSystem &system,
-                                    LinearStaticAlgorithm algorithm = LinearStaticAlgorithm::Cholesky,
+    const LinearStaticResult &solve(const RawLinearSystem &system, LinearStaticAlgorithm algorithm = LinearStaticAlgorithm::Cholesky,
                                     LinearStaticConstraintMethod constraintMethod = LinearStaticConstraintMethod::Reduction,
                                     const ResultFields &fields = {true, true, true, true},
                                     linalg::SparseSolverMethod sparseMethod = linalg::SparseSolverMethod::EigenCholesky);
