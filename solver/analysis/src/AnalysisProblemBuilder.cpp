@@ -17,12 +17,14 @@ std::size_t AnalysisProblemBuilder::addElement(std::unique_ptr<SolidElement3D> e
     if (!element)
         throw std::invalid_argument("Cannot add a null element");
     elements_.push_back({std::move(element), sourceId});
+    problem_.reset();
     return elements_.size();
 }
 
 void AnalysisProblemBuilder::removeElement(std::size_t number) {
     const auto index = static_cast<std::ptrdiff_t>(indexOf(number));
     elements_.erase(elements_.begin() + index);
+    problem_.reset();
 }
 
 std::size_t AnalysisProblemBuilder::globalDofIndex(MeshId nodeId, int direction) const {
@@ -40,7 +42,7 @@ std::size_t AnalysisProblemBuilder::indexOf(std::size_t number) const {
     return number - 1;
 }
 
-std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const MaterialDatabase &database, AnalysisType analysisType,
+std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const MaterialDatabase &database,
                                                   const std::unordered_map<std::string, const MaterialData *> &materialsByName,
                                                   std::unordered_map<std::string, std::shared_ptr<const Material3D>> &materialCache) {
     const std::string label = "Element" + std::to_string(elementId);
@@ -54,8 +56,6 @@ std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const Materi
     const MaterialData &data = *definition->second;
     if (!data.elastic)  // 如果数据中没有弹性参数
         throw std::invalid_argument(label + " requires a linear elastic material: " + name);
-    if (analysisType == AnalysisType::ExplicitDynamics && data.plasticity)
-        throw std::invalid_argument(label + " requires a linear elastic material for explicit dynamics: " + name);
     // 创建新材料实例
     std::shared_ptr<const Material3D> material;
     if (data.plasticity)
@@ -66,10 +66,8 @@ std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const Materi
     return material;
 }
 
-AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
-    // 获取模型的主分析步,并初始化计算模型的分析类型
-    const auto *step = model.primaryStep();
-    analysisType_ = step ? step->type() : AnalysisType::Static;
+AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model, linalg::MatrixStorage storage)
+    : model_(model), storage_(storage), hasPlasticity_(model.matDatabase.hasPlasticity()) {
     // 01. 构建节点源id->连续0-based节点索引映射表
     nodeIndexById_.reserve(model.mesh.nodes.size());
     for (std::size_t i = 0; i < model.mesh.nodes.size(); ++i) {
@@ -80,7 +78,6 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
     // 02. 构建材料名->材料地址映射表
     std::unordered_map<std::string, const MaterialData *> materialsByName;
     const auto &database = model.matDatabase;
-    hasPlasticity_ = database.hasPlasticity();
     for (const auto &data : database.materials) {
         if (!materialsByName.emplace(data.name, &data).second)  // 检查材料名是否重复
             throw std::invalid_argument("Duplicate material name: " + data.name);
@@ -108,7 +105,7 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
                 nodes.push_back(model.mesh.nodes[iter->second]);
             }
             // 05. 查找材料
-            auto material = resolveMaterial(record.id, database, analysisType_, materialsByName, materialCache);
+            auto material = resolveMaterial(record.id, database, materialsByName, materialCache);
             // 06. 创建计算单元
             try {
                 if (record.formulation == ElementFormulation::C3D8)
@@ -133,43 +130,70 @@ AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model) {
     }
     if (!model.kinematicCouplings.empty())
         kinematicDofs_ = std::make_shared<const KinematicDofs>(model.mesh, model.kinematicCouplings, nodeIndexById_);
-    if (step)
-        initializeNodalConditions(model, step->loads, step->boundaries);
-    else
-        initializeNodalConditions(model, {}, {});
 }
 
-void AnalysisProblemBuilder::setStepConditions(const FEModel &model, const AnalysisStep &step) {
-    analysisType_ = step.type();
-    initializeNodalConditions(model, step.loads, step.boundaries);
+const AnalysisProblem &AnalysisProblemBuilder::build(const AnalysisStep &step) & {
+    return std::visit([&](const auto &parameters) -> const AnalysisProblem & { return buildProblem(parameters, step); },
+                      step.parameters);
 }
 
-void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, const std::vector<NodalLoad> &loads,
-                                                       const std::vector<NodalBoundary> &boundaries) {
-    if (kinematicDofs_ && analysisType_ == AnalysisType::ExplicitDynamics)
+const AnalysisProblem &AnalysisProblemBuilder::buildProblem(const StaticStep &parameters, const AnalysisStep &step) {
+    auto conditions = nodalConditions(step);
+    if (hasPlasticity_) {
+        if (parameters.perturbation)
+            throw std::invalid_argument("暂不支持含塑性材料的静力扰动步");
+        if (elements_.empty())
+            throw std::invalid_argument("Nonlinear static analysis requires elements");
+        if (!problem_ || !std::holds_alternative<NonlinearStaticProblem>(*problem_))
+            problem_ = NonlinearStaticProblem{analysisElements(), {}, {}, kinematicDofs_};
+        auto &problem = std::get<NonlinearStaticProblem>(*problem_);
+        problem.loads = std::move(conditions.forces);
+        problem.prescribedDisplacements = std::move(conditions.prescribed);
+        return *problem_;
+    }
+    if (!problem_ || !std::holds_alternative<RawLinearSystem>(*problem_))
+        problem_ = buildLinearStaticSystem();
+    auto &system = std::get<RawLinearSystem>(*problem_);
+    system.originalRhs = std::move(conditions.forces);
+    system.prescribedValues = std::move(conditions.prescribed);
+    return *problem_;
+}
+
+const AnalysisProblem &AnalysisProblemBuilder::buildProblem(const ExplicitDynamicsStep &, const AnalysisStep &step) {
+    return problem_.emplace(buildExplicitDynamicsProblem(nodalConditions(step)));
+}
+
+const AnalysisProblem &AnalysisProblemBuilder::buildProblem(const FrequencyStep &, const AnalysisStep &) {
+    throw std::invalid_argument("暂不支持模态求解");
+}
+
+AnalysisProblemBuilder::NodalConditions AnalysisProblemBuilder::nodalConditions(const AnalysisStep &step) const {
+    const bool dynamic = step.type() == AnalysisType::ExplicitDynamics;
+    if (kinematicDofs_ && dynamic)
         throw std::invalid_argument("Kinematic coupling is currently supported for static analysis only");
     const auto size = kinematicDofs_ ? kinematicDofs_->independentSize() : globalDofCount();
-    forceVector_.assign(size, 0.0);
-    prescribedDisplacements_.assign(size, std::nullopt);
-    timeDependentLoads_.clear();
+    NodalConditions conditions;
+    conditions.forces.assign(size, 0.0);
+    conditions.prescribed.resize(size);
     std::unordered_map<std::string, std::size_t> amplitudeLoadIndices;
-    for (const auto &load : loads) {
+    for (const auto &load : step.loads) {
         if (!std::isfinite(load.magnitude))
             throw std::invalid_argument("Nodal load must be finite");
-        auto *forces = &forceVector_;
+        auto *forces = &conditions.forces;
         if (!load.amplitudeName.empty()) {
-            if (analysisType_ != AnalysisType::ExplicitDynamics)
+            if (!dynamic)
                 throw std::invalid_argument("Nodal load amplitudes require an explicit dynamics step");
-            const auto amplitude = model.amplitudes.find(load.amplitudeName);
-            if (amplitude == model.amplitudes.end())
+            const auto amplitude = model_.amplitudes.find(load.amplitudeName);
+            if (amplitude == model_.amplitudes.end())
                 throw std::invalid_argument("Unknown smooth step amplitude: " + load.amplitudeName);
-            const auto [index, inserted] = amplitudeLoadIndices.try_emplace(load.amplitudeName, timeDependentLoads_.size());
+            auto &loads = conditions.timeDependentLoads;
+            const auto [index, inserted] = amplitudeLoadIndices.try_emplace(load.amplitudeName, loads.size());
             if (inserted)
-                timeDependentLoads_.push_back({amplitude->second, linalg::VectorX(globalDofCount(), 0.0)});
-            forces = &timeDependentLoads_[index->second].magnitudes;
+                loads.push_back({amplitude->second, linalg::VectorX(globalDofCount(), 0.0)});
+            forces = &loads[index->second].magnitudes;
         }
         std::unordered_set<MeshId> loadedNodes;
-        forEachTargetNode(model.mesh.nodeSets, load.target, [&](MeshId nodeId) {
+        forEachTargetNode(model_.mesh.nodeSets, load.target, [&](MeshId nodeId) {
             if (!loadedNodes.insert(nodeId).second)
                 return;
             if (kinematicDofs_) {
@@ -183,28 +207,29 @@ void AnalysisProblemBuilder::initializeNodalConditions(const FEModel &model, con
             }
         });
     }
-    for (const auto &boundary : boundaries) {
+    for (const auto &boundary : step.boundaries) {
         if (!kinematicDofs_ && boundary.degreeOfFreedom > 3 && boundary.degreeOfFreedom <= NodalBoundary::dofCount)
             continue;
         if (!std::isfinite(boundary.displacement))
             throw std::invalid_argument("Prescribed displacement must be finite");
-        forEachTargetNode(model.mesh.nodeSets, boundary.target, [&](MeshId nodeId) {
+        forEachTargetNode(model_.mesh.nodeSets, boundary.target, [&](MeshId nodeId) {
             if (kinematicDofs_) {
                 const auto node = globalDofIndex(nodeId, 1) / 3;
                 if (boundary.degreeOfFreedom < 1 || boundary.degreeOfFreedom > NodalBoundary::dofCount)
                     throw std::invalid_argument("Invalid prescribed degree of freedom");
                 if (boundary.degreeOfFreedom <= 3 || kinematicDofs_->isReference(node))
-                    kinematicDofs_->prescribe(prescribedDisplacements_, node, boundary.degreeOfFreedom, boundary.displacement);
+                    kinematicDofs_->prescribe(conditions.prescribed, node, boundary.degreeOfFreedom, boundary.displacement);
                 return;
             }
             const auto dof = globalDofIndex(nodeId, boundary.degreeOfFreedom);
-            auto &prescribed = prescribedDisplacements_[dof];
+            auto &prescribed = conditions.prescribed[dof];
             if (prescribed.has_value() && *prescribed != boundary.displacement)
                 throw std::invalid_argument("Conflicting prescribed displacement at node " + std::to_string(nodeId) + ", direction " +
                                             std::to_string(boundary.degreeOfFreedom));
             prescribed = boundary.displacement;
         });
     }
+    return conditions;
 }
 
 std::vector<std::size_t> AnalysisProblemBuilder::elementDofs(const SolidElement3D &element) const {
@@ -227,45 +252,47 @@ std::vector<AnalysisElement> AnalysisProblemBuilder::analysisElements() const {
     return elements;
 }
 
-RawLinearSystem AnalysisProblemBuilder::buildLinearStaticSystem(linalg::MatrixStorage storage) const {
-    if (hasPlasticity_)
-        throw std::invalid_argument("Plastic materials require incremental nonlinear static analysis");
-    if (analysisType_ != AnalysisType::Static)
-        throw std::invalid_argument("Linear static assembly requires a static analysis step");
+RawLinearSystem AnalysisProblemBuilder::buildLinearStaticSystem() const {
     auto elements = analysisElements();
     const auto assemble = [&elements](auto &stiffness) {
         for (const auto &entry : elements)
             addElementStiffness(stiffness, entry.element->computeElasticStiffness(), entry.globalDofs);
     };
-    if (storage == linalg::MatrixStorage::Dense) {
+    if (storage_ == linalg::MatrixStorage::Dense) {
         linalg::MatrixX stiffness(globalDofCount(), globalDofCount());
         assemble(stiffness);
         if (kinematicDofs_)
             stiffness = kinematicDofs_->projectStiffness(stiffness);
-        return {std::move(stiffness), forceVector_, prescribedDisplacements_, std::move(elements), kinematicDofs_};
+        return {std::move(stiffness), {}, {}, std::move(elements), kinematicDofs_};
     }
     auto stiffness = makeStiffnessPattern(globalDofCount(), elements);
     assemble(stiffness);
     if (kinematicDofs_)
         stiffness = kinematicDofs_->projectStiffness(stiffness);
-    return {std::make_shared<const linalg::SparseMatrixX>(std::move(stiffness)), forceVector_, prescribedDisplacements_,
-            std::move(elements), kinematicDofs_};
+    return {std::make_shared<const linalg::SparseMatrixX>(std::move(stiffness)), {}, {}, std::move(elements), kinematicDofs_};
 }
 
-NonlinearStaticProblem AnalysisProblemBuilder::buildNonlinearStaticProblem() const {
-    if (analysisType_ != AnalysisType::Static || elements_.empty())
-        throw std::invalid_argument("Nonlinear static analysis requires a static step and elements");
-    return {analysisElements(), forceVector_, prescribedDisplacements_, kinematicDofs_};
-}
-
-ExplicitDynamicsProblem AnalysisProblemBuilder::buildExplicitDynamicsProblem() const {
-    if (analysisType_ != AnalysisType::ExplicitDynamics)
-        throw std::invalid_argument("Explicit dynamics assembly requires an explicit dynamics step");
+ExplicitDynamicsProblem AnalysisProblemBuilder::buildExplicitDynamicsProblem(NodalConditions conditions) const {
     if (elements_.empty())
         throw std::invalid_argument("Explicit dynamics requires at least one element");
+    if (hasPlasticity_) {
+        std::unordered_set<std::string> plasticMaterials;
+        for (const auto &data : model_.matDatabase.materials)
+            if (data.plasticity)
+                plasticMaterials.insert(data.name);
+        for (const auto &entry : elements_) {
+            if (!entry.sourceId)
+                continue;
+            const auto &name = model_.matDatabase.materialNameFor(*entry.sourceId);
+            if (plasticMaterials.count(name))
+                throw std::invalid_argument("Element" + std::to_string(*entry.sourceId) +
+                                            " requires a linear elastic material for explicit dynamics: " + name);
+        }
+    }
 
-    ExplicitDynamicsProblem problem{
-        linalg::VectorX(globalDofCount(), 0.0), forceVector_, prescribedDisplacements_, {}, timeDependentLoads_, analysisElements()};
+    ExplicitDynamicsProblem problem{linalg::VectorX(globalDofCount(), 0.0),   std::move(conditions.forces),
+                                    std::move(conditions.prescribed),         {},
+                                    std::move(conditions.timeDependentLoads), analysisElements()};
     problem.elements.reserve(elements_.size());
     for (const auto &entry : problem.elementDefinitions) {
         const auto &element = *entry.element;

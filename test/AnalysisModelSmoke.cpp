@@ -125,7 +125,7 @@ int main(int argc, char *argv[]) {
         if (result.model.mesh.elemSets.at("ESET-1").size() != 300 || database.materialNameFor(300) != "Mat-1" ||
             database.materialNameFor(301) != "Mat-2")
             throw std::runtime_error("Element sets and material assignments do not agree");
-        const AnalysisProblemBuilder analysis(result.model);
+        AnalysisProblemBuilder analysis(result.model);
         if (analysis.elementCount() != 625)
             throw std::runtime_error("Expected 625 elements, got " + std::to_string(analysis.elementCount()));
         if (analysis.globalDofCount() != 2808 || analysis.globalDofIndex(1, 1) != 0 || analysis.globalDofIndex(936, 3) != 2807) {
@@ -145,7 +145,7 @@ int main(int argc, char *argv[]) {
         }
         checkElement(analysis, 300, 300, {2.1e9, 0.003});  // Mat-1
         checkElement(analysis, 301, 301, {3.2e9, 0.002});  // Mat-2
-        const auto system = analysis.buildLinearStaticSystem();
+        const auto &system = std::get<RawLinearSystem>(analysis.build(result.model.steps.front()));
         const auto &K = *std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
         if (K.rows() != 2808 || K.cols() != 2808 || !K.isCompressed() || K.nonZeros() >= K.rows() * K.cols() / 10)
             throw std::runtime_error("Unexpected global sparse stiffness dimensions or nonzero count");
@@ -193,6 +193,18 @@ int main(int argc, char *argv[]) {
                     throw std::runtime_error("job1: Native PCG did not match Eigen Cholesky");
             }
         }
+
+        // 下一步应共享原刚度，但完整替换载荷和指定位移。
+        const auto stiffness = std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
+        AnalysisStep next;
+        next.loads.push_back({MeshId{1}, 1, 7.0});
+        next.boundaries.push_back({MeshId{1}, 2, 0.02});
+        const auto &updated = std::get<RawLinearSystem>(analysis.build(next));
+        if (std::get<RawLinearSystem::SparseCoefficients>(updated.originalCoefficientMatrix) != stiffness ||
+            updated.originalRhs[0] != 7.0 || updated.prescribedValues[1] != 0.02 ||
+            std::count_if(updated.prescribedValues.begin(), updated.prescribedValues.end(), [](auto v) { return v.has_value(); }) != 1 ||
+            std::count(updated.originalRhs.begin(), updated.originalRhs.end(), 0.0) != updated.originalRhs.size() - 1)
+            throw std::runtime_error("Static step did not reuse stiffness or replace nodal conditions");
 
         std::cout << "AnalysisModel smoke test passed\n";
         return 0;

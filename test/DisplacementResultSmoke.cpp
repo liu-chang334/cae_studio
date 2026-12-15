@@ -164,7 +164,7 @@ void checkNodalResults() {
     }
     constexpr MeshId isolatedId = 999;
     model.mesh.nodes.push_back({isolatedId, {3.0, 0.0, 0.0}});
-    const AnalysisProblemBuilder analysis(model);
+    AnalysisProblemBuilder analysis(model);
     linalg::VectorX displacements(analysis.globalDofCount());
     for (const auto &node : model.mesh.nodes) {
         const auto &[x, y, z] = node.coordinates;
@@ -176,7 +176,7 @@ void checkNodalResults() {
     const auto expectedFields = [](double x, double y) -> vtkBuilder::NodalFieldValues {
         return {0.01, -0.02, 0.03, 0.04, -0.05 + 0.01 * y, 0.06 + 0.01 * x, 16.0, -8.0, 32.0, 16.0, -20.0 + 4.0 * y, 24.0 + 4.0 * x};
     };
-    auto system = analysis.buildLinearStaticSystem();
+    auto system = std::get<RawLinearSystem>(analysis.build(AnalysisStep{}));
     system.prescribedValues.assign(displacements.begin(), displacements.end());
     LinearStaticSolver solver;
     const auto solution = solver.solve(system);
@@ -411,7 +411,8 @@ S, E
                std::get<ExplicitDynamicsStep>(dynamicStep.parameters).timeIncrement == 0.0001,
            "Explicit duration or direct time increment was lost during import");
     dynamicStep.duration = 0.001;
-    const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
+    AnalysisProblemBuilder dynamicBuilder(dynamics);
+    const auto &mass = std::get<ExplicitDynamicsProblem>(dynamicBuilder.build(dynamicStep)).lumpedMass;
     for (std::size_t dof = 0; dof < mass.size(); ++dof)
         expect(near(mass[dof], dof < 24 ? 0.75 : 0.25), "Incorrect brick or tetrahedron lumped mass");
     const auto dynamicResults = solveSteps(dynamics, LinearStaticConstraintMethod::Reduction);
@@ -612,7 +613,8 @@ S, E
     auto dynamics = model;
     dynamics.steps[0].duration = 0.001;
     dynamics.steps[0].parameters = ExplicitDynamicsStep{0.0001};
-    const auto mass = AnalysisProblemBuilder(dynamics).buildExplicitDynamicsProblem().lumpedMass;
+    AnalysisProblemBuilder dynamicBuilder(dynamics);
+    const auto &mass = std::get<ExplicitDynamicsProblem>(dynamicBuilder.build(dynamics.steps.front())).lumpedMass;
     for (std::size_t dof = 0; dof < mass.size(); ++dof)
         expect(near(mass[dof], dof < 12 ? 1.0 / 36.0 : 4.0 / 27.0), "C3D10 diagonal mass was incorrect");
     const auto dynamicResults = solveSteps(dynamics, LinearStaticConstraintMethod::Reduction);
@@ -977,15 +979,31 @@ U, RF
            "Legacy conditions did not import into Step-1");
     defaultStep.loads.front().magnitude = 3.0;
     defaultStep.boundaries.front().displacement = 0.01;
-    const AnalysisProblemBuilder legacyBuilder(legacy.model);
+    AnalysisProblemBuilder legacyBuilder(legacy.model);
+    const auto &legacySystem = std::get<RawLinearSystem>(legacyBuilder.build(defaultStep));
     const auto symbols = vtkBuilder::buildConditionSymbols(legacy.model, nullptr);
-    expect(legacyBuilder.nodalForces()[3] == 3.0 && legacyBuilder.prescribedDisplacements()[0] == 0.01 &&
+    expect(legacySystem.originalRhs[3] == 3.0 && legacySystem.prescribedValues[0] == 0.01 &&
                symbols.at(2).forces[0] == 3.0 && symbols.at(1).prescribed[0] == 0.01,
            "Builder or markers ignored edits to the default step");
     const auto legacyResults = solveSteps(legacy.model, LinearStaticConstraintMethod::Reduction);
     expect(legacyResults.size() == 1 && legacyResults.front().name == "Step-1" && legacyResults.front().frames.size() == 1 &&
                legacyResults.front().frames.front().nodal.displacements.at(3) > 0.01,
            "Default step did not solve with the updated conditions");
+
+    auto mixed = legacy.model;
+    mixed.steps.insert(mixed.steps.begin(), AnalysisStep{"Modal", 1.0, FrequencyStep{}});
+    const auto skipped = solveSteps(mixed, LinearStaticConstraintMethod::Reduction);
+    expect(skipped.size() == 1 && skipped.front().name == "Step-1" &&
+               skipped.front().frames.front().nodal.displacements == legacyResults.front().frames.front().nodal.displacements,
+           "Skipping a leading modal step changed the first static step");
+    mixed.steps.push_back(AnalysisStep{"Dynamic", 1.0, ExplicitDynamicsStep{}});
+    bool rejectedMix = false;
+    try {
+        solveSteps(mixed, LinearStaticConstraintMethod::Reduction);
+    } catch (const std::invalid_argument &) {
+        rejectedMix = true;
+    }
+    expect(rejectedMix, "Explicit dynamics must be the only executable step");
 
     auto displayModel = model.model;
     displayModel.mesh.nodeSets.at("Right").push_back(2);

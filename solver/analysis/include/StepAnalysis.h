@@ -23,7 +23,7 @@ struct StepResult {
 };
 
 /**
- * @brief 有限元分析统一入口, 负责各分析步求解类型分派
+ * @brief 有限元分析统一入口,按模型中的顺序执行可求解步并收集结果
  * @param model 有限元模型
  * @param constraintMethod 约束处理方法
  * @param storage 矩阵存储方式

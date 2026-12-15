@@ -383,19 +383,19 @@ config:
 flowchart TB
     subgraph Steps["solveSteps()"]
         direction TB
-        Check("std::count_if() · std::any_of()<br/>检查分析步组合")
+        Check("executableSteps(model)<br/>跳过模态步，检查分析步组合")
         Check -->|无效| Error("抛出 std::invalid_argument")
-        Check -->|有效| Next{{"step->type() != AnalysisType::Frequency<br/>遍历非模态分析步"}}
+        Check -->|有效| Next{{"遍历可求解步"}}
         Next -->|遍历结束| Return(["返回 results"])
         Next -->|取当前步| First{{"if (!builder)<br/>首次构建？"}}
-        First -->|是| Build("builder.emplace(model)<br/>创建单元，设置首步条件")
-        First -->|否| Update("setStepConditions()<br/>更新载荷和边界条件")
-        Build --> Dispatch{{"std::get_if() · hasPlasticity()<br/>按步类型与材料分派"}}
-        Update --> Dispatch
+        First -->|是| Build("builder.emplace(model, storage)<br/>创建单元和材料")
+        First -->|否| Update("builder.build(*step)<br/>按步参数和材料构建或更新问题")
+        Build --> Update
+        Update --> Dispatch{{"StepSolver::solve()<br/>std::visit 按问题类型调用求解器"}}
 
-        Dispatch -->|静力 · 无塑性| Linear("LinearStaticSolver::solve()<br/>线弹性求解")
-        Dispatch -->|静力 · 含塑性| Nonlinear("NonlinearStaticSolver::solve()<br/>Newton 增量迭代")
-        Dispatch -->|显式动力| Dynamic("ExplicitDynamicsSolver::solve()<br/>中心差分积分")
+        Dispatch -->|RawLinearSystem| Linear("LinearStaticSolver::solve()<br/>线弹性求解")
+        Dispatch -->|NonlinearStaticProblem| Nonlinear("NonlinearStaticSolver::solve()<br/>Newton 增量迭代")
+        Dispatch -->|ExplicitDynamicsProblem| Dynamic("ExplicitDynamicsSolver::solve()<br/>中心差分积分")
         Linear --> Single("result.frames.emplace_back()<br/>按需写入单帧")
         Nonlinear --> History("appendHistory()<br/>按帧合并节点与材料结果")
         Dynamic --> History
@@ -418,6 +418,12 @@ flowchart TB
 ```
 
 `solveSteps()` 跳过模态步，要求至少一个可求解步。显式动力仅支持单个可求解步，静力扰动要求材料库无塑性。单步异常会附上步名并返回界面。
+
+每次调用 `solveSteps()` 都创建独立的构建器和求解器，两者在分析步之间复用。
+
+- `AnalysisProblemBuilder::build(step)` 根据步参数和材料选择问题类型，更新载荷与约束。构建器引用原模型，持有当前 `AnalysisProblem`。返回的只读引用只在下一次构建或修改单元前有效。
+- `StepSolver` 持有线性求解器的分解缓存和非线性分析的收敛状态。即使某一步关闭输出，也会执行求解并保留历史。
+- 扩展分析类型时，为 `StepParameters` 的新成员提供 `buildProblem` 重载。若需要新的问题结构，将它加入 `AnalysisProblem` 并提供对应的 `solveProblem` 重载。两处 `std::visit` 在编译时检查类型覆盖。只有步组合规则变化时才需要调整 `executableSteps()`。
 
 ### 4.2. 静力分析
 
@@ -444,11 +450,11 @@ config:
     curve: basis
 ---
 flowchart TB
-    subgraph Steps["solveSteps() · 线弹性静力分支"]
+    subgraph Steps["AnalysisProblemBuilder · 线弹性静力"]
         direction TB
-        First{{"if (!linearSystem)<br/>首次装配？"}}
-        First -->|是| Build("buildLinearStaticSystem(storage)<br/>装配刚度 K，按需投影耦合自由度")
-        First -->|否| Update("nodalForces() · prescribedDisplacements()<br/>复用 K，更新载荷和指定位移")
+        First{{"是否需要装配刚度？"}}
+        First -->|是| Build("buildLinearStaticSystem()<br/>装配刚度 K，按需投影耦合自由度")
+        First -->|否| Update("复用 K，更新载荷和指定位移")
 
         subgraph Solver["LinearStaticSolver::solve()"]
             direction TB
@@ -497,7 +503,7 @@ flowchart TB
 
 ```mermaid
 flowchart TD
-    A["buildNonlinearStaticProblem()<br/>首次建立问题，跨步复用 AnalysisContext"] --> B["NonlinearStaticSolver::solve()<br/>接收目标载荷和指定位移"]
+    A["build(step) → NonlinearStaticProblem<br/>首次建立问题，跨步复用 AnalysisContext"] --> B["NonlinearStaticSolver::solve()<br/>接收目标载荷和指定位移"]
     B --> C["recordFrame()<br/>按需记录初始帧"]
     C --> D["solve()<br/>按加载比例插值载荷和指定位移"]
     D --> E["updateTrial() → assemble()<br/>试算材料状态，组装内力和切线刚度"]

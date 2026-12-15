@@ -1,8 +1,6 @@
 #pragma once
 
 #include "ExplicitDynamicsProblem.h"
-#include "BoundaryData.h"
-#include "LoadData.h"
 #include "Matrix.h"
 #include "NonlinearStaticSolver.h"
 #include "RawLinearSystem.h"
@@ -11,27 +9,28 @@
 #include <memory>
 #include <optional>
 #include <unordered_map>
+#include <variant>
+#include <vector>
 
 struct FEModel;
 struct AnalysisStep;
-enum class AnalysisType;
+struct StaticStep;
+struct ExplicitDynamicsStep;
+struct FrequencyStep;
+
+using AnalysisProblem = std::variant<RawLinearSystem, NonlinearStaticProblem, ExplicitDynamicsProblem>;
 
 /**
- * @brief 计算模型类
- * @details 用于存储和管理计算模型
+ * @brief 为同一模型的各分析步构建计算问题，复用单元和静力装配结果。
+ * @details 模型须在构建器使用期间保持有效，网格和材料定义不变。
  */
 class AnalysisProblemBuilder {
 public:
-    explicit AnalysisProblemBuilder(const FEModel &model);
-    void setStepConditions(const FEModel &model, const AnalysisStep &step);
+    explicit AnalysisProblemBuilder(const FEModel &model, linalg::MatrixStorage storage = linalg::MatrixStorage::Sparse);
+    AnalysisProblemBuilder(const FEModel &&, linalg::MatrixStorage = linalg::MatrixStorage::Sparse) = delete;
 
-    const linalg::VectorX &nodalForces() const { return forceVector_; }
-    const std::vector<std::optional<double>> &prescribedDisplacements() const { return prescribedDisplacements_; }
-
-    /// @brief 全量格式线弹性静力
-    RawLinearSystem buildLinearStaticSystem(linalg::MatrixStorage storage = linalg::MatrixStorage::Sparse) const;
-    NonlinearStaticProblem buildNonlinearStaticProblem() const;
-    ExplicitDynamicsProblem buildExplicitDynamicsProblem() const;
+    /// @brief 按步参数和材料选择问题。返回值由构建器持有，仅在下次构建或修改单元前有效。
+    const AnalysisProblem &build(const AnalysisStep &step) &;
 
     /**
      * @brief 向计算模型中添加一个单元
@@ -98,18 +97,27 @@ private:
      */
     std::size_t indexOf(std::size_t number) const;
 
-    /**
-     * @brief 初始化节点边界条件
-     * @param[in] model 有限元模型
-     * @details 初始化外力边界条件和位移边界条件
-     */
-    void initializeNodalConditions(const FEModel &model, const std::vector<NodalLoad> &loads,
-                                   const std::vector<NodalBoundary> &boundaries);
+    struct NodalConditions {
+        linalg::VectorX forces;
+        std::vector<std::optional<double>> prescribed;
+        std::vector<ExplicitNodalLoad> timeDependentLoads;
+    };
+
+    NodalConditions nodalConditions(const AnalysisStep &step) const;
+    const AnalysisProblem &buildProblem(const StaticStep &parameters, const AnalysisStep &step);
+    const AnalysisProblem &buildProblem(const ExplicitDynamicsStep &, const AnalysisStep &step);
+    const AnalysisProblem &buildProblem(const FrequencyStep &, const AnalysisStep &);
+    RawLinearSystem buildLinearStaticSystem() const;
+    ExplicitDynamicsProblem buildExplicitDynamicsProblem(NodalConditions conditions) const;
 
     std::vector<std::size_t> elementDofs(const SolidElement3D &element) const;
     std::vector<AnalysisElement> analysisElements() const;
 
-private:
+    const FEModel &model_;
+    linalg::MatrixStorage storage_;
+    bool hasPlasticity_;
+    std::optional<AnalysisProblem> problem_;
+
     /**
      * @brief 计算模型中的单元实体
      * @details 包含所有添加的单元实体
@@ -122,19 +130,4 @@ private:
      * @details 值为连续的0-based节点索引
      */
     std::unordered_map<MeshId, std::size_t> nodeIndexById_;
-
-    /**
-     * @brief 外力边界条件
-     * @details 每个元素为力值, 用于施加在对应节点的对应方向上
-     */
-    linalg::VectorX forceVector_;
-    std::vector<ExplicitNodalLoad> timeDependentLoads_;
-
-    /**
-     * @brief 位移边界条件
-     * @details 每个元素为可选的位移值, 有值表示该方向上的位移被固定为该值, 否则表示该方向自由
-     */
-    std::vector<std::optional<double>> prescribedDisplacements_;
-    AnalysisType analysisType_;
-    bool hasPlasticity_ = false;
 };

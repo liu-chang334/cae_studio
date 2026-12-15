@@ -71,19 +71,27 @@ int main(int argc, char **argv) {
         expect(read.success(), read.error.c_str());
         // builder 和 problem 销毁后，context 应继续保持单元定义有效。
         auto context = [&] {
-            const AnalysisProblemBuilder builder(read.model);
-            const auto problem = builder.buildNonlinearStaticProblem();
-            return AnalysisContext(problem);
+            AnalysisProblemBuilder builder(read.model);
+            return AnalysisContext(std::get<NonlinearStaticProblem>(builder.build(read.model.steps.front())));
         }();
-        const AnalysisProblemBuilder builder(read.model);
-        const auto problem = builder.buildNonlinearStaticProblem();
-        bool linearRejected = false;
-        try {
-            builder.buildLinearStaticSystem();
-        } catch (const std::invalid_argument &) {
-            linearRejected = true;
-        }
-        expect(linearRejected, "Linear solver silently accepted plasticity");
+        AnalysisProblemBuilder builder(read.model);
+        auto checkRejected = [&](StepParameters parameters, const char *reason) {
+            AnalysisStep step;
+            step.parameters = parameters;
+            try {
+                builder.build(step);
+            } catch (const std::invalid_argument &error) {
+                expect(std::string(error.what()).find(reason) != std::string::npos, "Unexpected step rejection reason");
+                return;
+            }
+            throw std::runtime_error("Unsupported step was accepted");
+        };
+        checkRejected(StaticStep{true}, "静力扰动");
+        checkRejected(ExplicitDynamicsStep{}, "requires a linear elastic material");
+        checkRejected(FrequencyStep{}, "模态");
+        const auto &input = builder.build(read.model.steps.front());
+        expect(std::holds_alternative<NonlinearStaticProblem>(input), "Plastic step did not select nonlinear statics");
+        const auto &problem = std::get<NonlinearStaticProblem>(input);
         NonlinearStaticSolver solver;
         const auto loaded = solver.solve(context, problem.loads, problem.prescribedDisplacements);
         const double plasticStrain = (260.0 - 250.0) / 10000.0;
@@ -105,11 +113,13 @@ int main(int argc, char **argv) {
         auto elasticModel = read.model;
         elasticModel.matDatabase.materials[0].plasticity.reset();
         AnalysisProblemBuilder elasticBuilder(elasticModel);
-        const auto elasticProblem = elasticBuilder.buildNonlinearStaticProblem();
+        const auto &system = std::get<RawLinearSystem>(elasticBuilder.build(elasticModel.steps.front()));
+        const NonlinearStaticProblem elasticProblem{system.elementDefinitions, system.originalRhs, system.prescribedValues,
+                                                    system.kinematicDofs};
         AnalysisContext elasticContext(elasticProblem);
         solver.solve(elasticContext, elasticProblem.loads, elasticProblem.prescribedDisplacements);
         LinearStaticSolver linear;
-        const auto &linearResult = linear.solve(elasticBuilder.buildLinearStaticSystem());
+        const auto &linearResult = linear.solve(system);
         for (std::size_t i = 0; i < 24; ++i)
             near(elasticContext.displacements[i], linearResult.displacements[i], 1e-10, "Linear regression mismatch");
         // 全指定位移加载，也必须积分材料并产生正确反力。

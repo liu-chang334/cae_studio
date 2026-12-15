@@ -80,8 +80,8 @@ void checkElementAssembly() {
             step.boundaries.push_back({node.id, dof, 0.001 * node.id * dof});
     }
 
-    const AnalysisProblemBuilder builder(model);
-    const auto problem = builder.buildExplicitDynamicsProblem();
+    AnalysisProblemBuilder builder(model, linalg::MatrixStorage::Dense);
+    const auto &problem = std::get<ExplicitDynamicsProblem>(builder.build(step));
     const auto &element = dynamic_cast<const C3D8Element &>(builder.element(1));
     for (std::size_t direction = 0; direction < 3; ++direction) {
         double mass = 0.0;
@@ -94,7 +94,7 @@ void checkElementAssembly() {
 
     const auto result = ExplicitDynamicsSolver{}.solve(problem, step.duration, dynamics.timeIncrement);
     step.parameters = StaticStep{};
-    const auto linearSystem = AnalysisProblemBuilder(model).buildLinearStaticSystem(linalg::MatrixStorage::Dense);
+    const auto &linearSystem = std::get<RawLinearSystem>(builder.build(step));
     const auto &stiffness = std::get<linalg::MatrixX>(linearSystem.originalCoefficientMatrix);
     for (std::size_t i = 0; i < result.reactions.size(); ++i) {
         double expected = 0.0;
@@ -123,8 +123,8 @@ void checkJob(const char *path) {
         amplitude.back().time != step.duration || amplitude.back().value != 1.0)
         throw std::runtime_error("job1 smooth loading must ramp from zero to the full load over the step");
 
-    const AnalysisProblemBuilder builder(model);
-    auto problem = builder.buildExplicitDynamicsProblem();
+    AnalysisProblemBuilder builder(model);
+    auto problem = std::get<ExplicitDynamicsProblem>(builder.build(step));
     if (problem.elements.size() != 625 || problem.lumpedMass.size() != 2808 || problem.timeDependentLoads.size() != 1)
         throw std::runtime_error("Unexpected explicit problem dimensions in job1");
     const ExplicitDynamicsSolver solver;
@@ -160,7 +160,8 @@ void checkJob(const char *path) {
     auto staticModel = model;
     staticModel.steps.front().parameters = StaticStep{};
     staticModel.steps.front().loads[0].amplitudeName.clear();
-    const auto staticSystem = AnalysisProblemBuilder(staticModel).buildLinearStaticSystem();
+    AnalysisProblemBuilder staticBuilder(staticModel);
+    const auto &staticSystem = std::get<RawLinearSystem>(staticBuilder.build(staticModel.steps.front()));
     LinearStaticSolver staticSolver;
     const auto &staticDisplacements = staticSolver.solve(staticSystem).displacements;
     double displacementNormSquared = 0.0;
