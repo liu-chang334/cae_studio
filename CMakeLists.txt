@@ -56,7 +56,7 @@ set_target_properties(CAEMath PROPERTIES AUTOMOC OFF)
 add_subdirectory(test)
 
 # 添加可执行文件(主程序)
-add_executable(CAEStudio 
+add_executable(CAEStudio WIN32
   main.cpp
 
   ui/src/MainWindow.cpp
