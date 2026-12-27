@@ -10,10 +10,13 @@
 #include <vtkSmartPointer.h>
 #include <vtkUnstructuredGrid.h>
 
+#include <optional>
+
 class QAction;
 class QCheckBox;
 class QComboBox;
 class QDialog;
+class QDoubleSpinBox;
 class QLabel;
 class QPlainTextEdit;
 class QSlider;
@@ -70,6 +73,7 @@ private:
     /// @return 是否成功切换
     bool showResultStep();
     bool showResultFrame(int index);
+    void updateDeformation();
     /// @brief 获取当前选中的分析步结果
     /// @return 当前选中的分析步结果
     const StepResult *selectedStep() const;
@@ -97,6 +101,11 @@ private:
     QCheckBox *contourCheck_ = nullptr;
     /// @brief 显示图例复选框
     QCheckBox *legendCheck_ = nullptr;
+    QCheckBox *deformationCheck_ = nullptr;
+    QCheckBox *autoScaleCheck_ = nullptr;
+    QDoubleSpinBox *deformationScale_ = nullptr;
+    QToolButton *unitScaleButton_ = nullptr;
+    std::optional<double> automaticScale_;
     /// @brief 帧控制区域
     QWidget *frameControls_ = nullptr;
     /// @brief 帧滑块

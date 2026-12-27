@@ -16,6 +16,7 @@
 class AnalysisProblemBuilder;
 struct AnalysisStep;
 struct LinearStaticResult;
+struct StepResult;
 
 struct vtkBuildResult {
     vtkSmartPointer<vtkUnstructuredGrid> grid;
@@ -57,6 +58,8 @@ public:
      * @return true 成功更新网格点数据，false 失败
      */
     static bool setDisplacements(vtkUnstructuredGrid *grid, const std::vector<double> &displacements);
+    /// 将最大显示位移调整至原模型最长边长的 10%，时程内各帧共用比例。
+    static double automaticDeformationScale(vtkUnstructuredGrid *model, const StepResult &step, std::size_t frameIndex);
     static bool setReactions(vtkUnstructuredGrid *grid, const std::vector<double> &reactions);
 
     // 将已有的应变应力节点结果填入 VTK 点数据。

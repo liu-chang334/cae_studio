@@ -29,6 +29,7 @@ public:
      * @details 显示网格, 并开始导入动画
      */
     void setMesh(vtkUnstructuredGrid *grid, bool animateImport = true, bool resetView = true);
+    bool setDeformation(double scale);
     void setConditionSymbols(const ConditionSymbols &symbols, LoadDisplayMode loadMode, bool showBoundaries);
     void setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries);
     void setEdgeWaveEnabled(bool enabled);

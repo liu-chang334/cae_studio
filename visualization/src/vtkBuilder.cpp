@@ -2,7 +2,9 @@
 #include "AnalysisProblemBuilder.h"
 #include "FEModel.h"
 #include "LinearStaticSolver.h"
+#include "StepAnalysis.h"
 
+#include <algorithm>
 #include <cmath>
 #include <unordered_map>
 #include <unordered_set>
@@ -274,6 +276,26 @@ bool setNodalVector(vtkUnstructuredGrid *grid, const std::vector<double> &values
 
 bool vtkBuilder::setDisplacements(vtkUnstructuredGrid *grid, const std::vector<double> &displacements) {
     return setNodalVector(grid, displacements, displacementFields, "Displacements");
+}
+
+double vtkBuilder::automaticDeformationScale(vtkUnstructuredGrid *model, const StepResult &step, std::size_t frameIndex) {
+    if (!model || frameIndex >= step.frames.size())
+        return 1.0;
+    double bounds[6];
+    model->GetBounds(bounds);
+    const double span = std::max({bounds[1] - bounds[0], bounds[3] - bounds[2], bounds[5] - bounds[4]});
+    double maximum = 0.0;
+    const auto measure = [&](const FieldResultFrame &frame) {
+        const auto &u = frame.nodal.displacements;
+        for (std::size_t i = 0; i + 2 < u.size(); i += 3)
+            maximum = std::max(maximum, std::hypot(u[i], u[i + 1], u[i + 2]));
+    };
+    if (step.frames[frameIndex].frequency)
+        measure(step.frames[frameIndex]);
+    else
+        for (const auto &frame : step.frames)
+            measure(frame);
+    return maximum > 0.0 && span > 0.0 ? 0.1 * span / maximum : 1.0;
 }
 
 bool vtkBuilder::setReactions(vtkUnstructuredGrid *grid, const std::vector<double> &reactions) {

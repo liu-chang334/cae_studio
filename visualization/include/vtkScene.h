@@ -11,6 +11,7 @@ class vtkActor2D;
 class vtkRenderer;
 class vtkUnstructuredGrid;
 class vtkPolyData;
+class vtkPoints;
 class vtkScalarBarActor;
 class vtkTextActor;
 
@@ -30,6 +31,8 @@ public:
     vtkRenderer *renderer() const;
 
     void setMesh(vtkUnstructuredGrid *grid, bool resetView = true);
+    /// 根据当前帧的三分量 U 更新显示坐标，系数为零时恢复原始坐标。
+    bool setDeformation(double scale);
     void setConditionSymbols(const ConditionSymbols &symbols);
     void setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries);
 
@@ -98,6 +101,7 @@ private:
     void highlightNode(vtkIdType pointId);
 
     void buildMeshEdges();
+    void buildConditionSymbols();
     void buildKinematicCouplingLines();
     void buildEdgeWave(vtkPolyData *edges);
     void updateLegendPosition();
@@ -114,6 +118,10 @@ private:
 
     /// @brief 网格
     vtkSmartPointer<vtkUnstructuredGrid> grid_;
+    vtkSmartPointer<vtkPoints> referencePoints_;
+    ConditionSymbols conditions_;
+    LoadDisplayMode loadMode_ = LoadDisplayMode::Hidden;
+    bool showBoundaries_ = false;
     vtkSmartPointer<vtkActor2D> loadSymbols_;
     vtkSmartPointer<vtkActor2D> loadValues_;
     vtkSmartPointer<vtkPolyData> loadLabelData_;
@@ -152,6 +160,7 @@ private:
     /// @brief 高亮对象
     /// @details 用于高亮单元或节点, 选中后显示高亮框
     vtkSmartPointer<vtkActor> highlightActor_;
+    std::optional<vtkIdType> highlightedNode_;
 
     /// @brief 边线对象
     vtkSmartPointer<vtkActor> edgeActor_;

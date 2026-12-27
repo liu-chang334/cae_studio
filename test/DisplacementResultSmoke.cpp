@@ -16,6 +16,7 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
+#include <vtkActor.h>
 #include <vtkActor2DCollection.h>
 #include <vtkActorCollection.h>
 #include <vtkAlgorithmOutput.h>
@@ -32,6 +33,7 @@
 #include <vtkPointSetToLabelHierarchy.h>
 #include <vtkPoints.h>
 #include <vtkPolyData.h>
+#include <vtkPolyDataMapper.h>
 #include <vtkPolyDataMapper2D.h>
 #include <vtkProperty2D.h>
 #include <vtkRenderWindow.h>
@@ -502,6 +504,59 @@ S, E
     }
 }
 
+void checkDeformation(vtkUnstructuredGrid *model, const FieldResultFrame &frame) {
+    vtkNew<vtkUnstructuredGrid> display;
+    display->ShallowCopy(model);
+    expect(vtkBuilder::setDisplacements(display, frame.nodal.displacements), "Missing deformation vectors");
+    vtkScene scene;
+    scene.setMesh(display);
+    expect(scene.setContour("Stress33", "S33"), "Could not show stress on the deformed mesh");
+    auto *actors = scene.renderer()->GetActors();
+    actors->InitTraversal();
+    actors->GetNextActor();
+    auto *edgeActor = actors->GetNextActor();
+    auto *mapper = edgeActor ? vtkPolyDataMapper::SafeDownCast(edgeActor->GetMapper()) : nullptr;
+    expect(mapper && mapper->GetInput()->GetNumberOfLines() > 0, "Missing quadratic element edges");
+    auto *edges = mapper->GetInput();
+    auto *lines = edges->GetLines();
+    for (double scale : {5.0, 0.5, 1.0, 0.0}) {
+        expect(scene.setDeformation(scale), "Failed to scale the mesh");
+        expect(edges->GetPoints() == display->GetPoints() && lines == edges->GetLines(), "Mesh edges did not follow deformation");
+        for (vtkIdType i = 0; i < model->GetNumberOfPoints(); ++i) {
+            double original[3], moved[3];
+            model->GetPoint(i, original);
+            display->GetPoint(i, moved);
+            for (int axis = 0; axis < 3; ++axis)
+                expect(std::abs(moved[axis] - original[axis] - scale * frame.nodal.displacements[3 * i + axis]) < 1e-12,
+                       "Scaled point did not match the original position plus the current displacement");
+            expect(display->GetPointData()->GetArray("Stress33")->GetTuple1(i) == frame.material.nodes[i][8],
+                   "Scaling the geometry changed the stress field");
+        }
+    }
+    expect(display->GetPoints() == model->GetPoints(), "Zero scale did not restore the original points");
+    StepResult step;
+    step.frames.resize(2);
+    auto &u = step.frames[1].nodal.displacements;
+    u.resize(frame.nodal.displacements.size());
+    expect(vtkBuilder::automaticDeformationScale(model, step, 1) == 1.0, "Zero displacement scale was not finite");
+    step.frames[0].nodal.displacements = frame.nodal.displacements;
+    u[0] = -0.03;
+    u[1] = 0.04;
+    expect(std::abs(vtkBuilder::automaticDeformationScale(model, step, 0) - 2.0) < 1e-9,
+           "Time frames should share the peak vector magnitude");
+    step.frames[0].frequency = 0.0;
+    expect(std::abs(vtkBuilder::automaticDeformationScale(model, step, 0) - 10.0) < 1e-9,
+           "Each mode should use its own scale");
+    expect(scene.setDeformation(5.0) && vtkBuilder::setDisplacements(display, u) && scene.setDeformation(2.0),
+           "Could not switch displacement frames");
+    double moved[3];
+    display->GetPoint(0, moved);
+    expect(std::abs(moved[0] + 0.06) < 1e-12 && std::abs(moved[1] - 0.08) < 1e-12, "Frame displacement is stale");
+    expect(!scene.setDeformation(std::numeric_limits<double>::infinity()), "Invalid scale was accepted");
+    expect(vtkBuilder::setDisplacements(display, {}) && scene.setDeformation(2.0) && display->GetPoints() == model->GetPoints(),
+           "Missing displacement field left a deformed mesh");
+}
+
 void checkC3D10() {
     QTemporaryDir directory;
     expect(directory.isValid(), "Could not create C3D10 test directory");
@@ -587,6 +642,7 @@ S, E
     expect(grid.success() && grid.grid->GetCellType(0) == VTK_QUADRATIC_TETRA &&
                vtkBuilder::setNodalFields(grid.grid, frame.material.nodes, results[0].fields),
            "C3D10 results could not populate the quadratic tetrahedron for display");
+    checkDeformation(grid.grid, frame);
     QString error;
     const auto fingerprint = DisplacementResultIO::fingerprint(input.fileName(), error);
     const auto resultPath = directory.filePath(QStringLiteral("tetrahedron.results"));
@@ -792,7 +848,19 @@ Base, 1, 3
     resultGrid->ShallowCopy(coupledGrid.grid);
     scene.setMesh(resultGrid);
     expect(scene.renderer()->GetActors2D()->GetNumberOfItems() == 1, "The result mesh lost its coupling overlay");
+    scene.setConditionVisibility(LoadDisplayMode::Hidden, true);
+    std::vector<double> displacement(3 * model.mesh.nodes.size());
+    displacement[3 * 8] = 0.25;
+    expect(vtkBuilder::setDisplacements(resultGrid, displacement) && scene.setDeformation(2.0), "Could not deform coupled mesh");
+    overlays = scene.renderer()->GetActors2D();
+    overlays->InitTraversal();
+    relations = overlays->GetNextActor2D();
+    mapper = relations ? vtkPolyDataMapper2D::SafeDownCast(relations->GetMapper()) : nullptr;
+    expect(mapper && relations->GetVisibility() &&
+               mapper->GetInput()->GetPoint(0)[0] == model.mesh.nodes[8].coordinates[0] + 0.5,
+           "Coupling lines did not follow the deformed reference node");
     scene.setMesh(vtkBuilder{}.build(model.mesh).grid);
+    expect(resultGrid->GetPoints() == coupledGrid.grid->GetPoints(), "Mesh switch retained deformed coordinates");
     expect(scene.renderer()->GetActors2D()->GetNumberOfItems() == 0, "An unrelated mesh retained the previous coupling overlay");
 
     const AnalysisProblemBuilder analysis(model);

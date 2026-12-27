@@ -82,6 +82,9 @@ void MeshViewport::setMesh(vtkUnstructuredGrid *grid, bool animateImport, bool r
     refreshEdgeWave();
 }
 
+// 与随后更新的云图共用一次渲染。
+bool MeshViewport::setDeformation(double scale) { return scene_->setDeformation(scale); }
+
 bool MeshViewport::setContour(const char *arrayName, const char *title, bool showLegend, const char *legendFooter) {
     if (importAnimation_->state() == QAbstractAnimation::Running) {
         importAnimation_->stop();

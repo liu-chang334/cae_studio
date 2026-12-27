@@ -15,6 +15,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QEvent>
 #include <QFileDialog>
@@ -50,6 +51,24 @@
 #include <utility>
 
 namespace {
+
+// 保留小比例输入精度，同时让整数系数在窄面板中保持简短。
+class DeformationScaleBox : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+
+protected:
+    QString textFromValue(double value) const override {
+        auto text = QDoubleSpinBox::textFromValue(value);
+        if (text.contains(locale().decimalPoint())) {
+            while (text.endsWith(locale().zeroDigit()))
+                text.chop(1);
+            if (text.endsWith(locale().decimalPoint()))
+                text.chop(locale().decimalPoint().size());
+        }
+        return text;
+    }
+};
 
 const char *analysisKeyword(AnalysisType type) {
     if (type == AnalysisType::Frequency)
@@ -151,19 +170,25 @@ void MainWindow::setupResultPopup() {
     resultDialog_ = new QDialog(this, Qt::Tool | Qt::FramelessWindowHint);
     resultDialog_->setAttribute(Qt::WA_TranslucentBackground);
     resultDialog_->setWindowTitle(tr("结果云图"));
-    resultDialog_->setFixedWidth(292);
     resultDialog_->installEventFilter(this);
 
     auto *outer = new QVBoxLayout(resultDialog_);
+    outer->setSizeConstraint(QLayout::SetFixedSize);
     outer->setContentsMargins(12, 12, 12, 12);
     auto *card = new QFrame(resultDialog_);
+    card->setFixedWidth(268);
     card->setObjectName(QStringLiteral("ResultCard"));
     card->setStyleSheet(QStringLiteral(
         "QFrame#ResultCard { border: 1px solid rgba(211, 226, 229, 210); border-radius: 18px;"
         "background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 rgba(255,255,255,252), stop:1 rgba(236,246,247,247)); }"
         "QLabel { background: transparent; border: none; color: #5a737e; }"
-        "QComboBox { color: #436775; background: rgba(255,255,255,210); border: 1px solid #d8e6e9;"
+        "QComboBox, QDoubleSpinBox { color: #436775; background: rgba(255,255,255,210); border: 1px solid #d8e6e9;"
         "border-radius: 9px; padding: 7px 10px; min-width: 100px; }"
+        "QDoubleSpinBox:disabled { color: #9bafb6; background: #edf3f4; }"
+        "QDoubleSpinBox:focus { border-color: #568e98; }"
+        "QToolButton#UnitScale { color: #436775; background: #e4eef0; padding: 6px; }"
+        "QToolButton#UnitScale:hover { background: #d5e7e9; }"
+        "QToolButton#UnitScale:disabled { color: #9bafb6; }"
         "QComboBox QAbstractItemView { color: #436775; background: #f7fbfb; selection-background-color: #dbecee; }"
         "QCheckBox { color: #647e88; spacing: 8px; background: transparent; }"
         "QToolButton { border: none; border-radius: 8px; background: transparent; }"
@@ -210,8 +235,55 @@ void MainWindow::setupResultPopup() {
     legendCheck_ = new SoftCheckBox(tr("显示色标"), card);
     contourCheck_->setChecked(true);
     legendCheck_->setChecked(true);
-    layout->addWidget(contourCheck_);
-    layout->addWidget(legendCheck_);
+    auto *contourRow = new QHBoxLayout();
+    contourRow->addWidget(contourCheck_, 1);
+    contourRow->addWidget(legendCheck_, 1);
+    layout->addLayout(contourRow);
+
+    deformationCheck_ = new SoftCheckBox(tr("显示变形"), card);
+    autoScaleCheck_ = new SoftCheckBox(tr("自动放大"), card);
+    autoScaleCheck_->setChecked(true);
+    autoScaleCheck_->setToolTip(tr("最大显示位移约为模型尺寸的 10%。各阶振型单独计算，时间帧共用同一比例。"));
+    auto *deformationRow = new QHBoxLayout();
+    deformationRow->addWidget(deformationCheck_, 1);
+    deformationRow->addWidget(autoScaleCheck_, 1);
+    layout->addLayout(deformationRow);
+
+    deformationScale_ = new DeformationScaleBox(card);
+    deformationScale_->setDecimals(8);
+    deformationScale_->setRange(0.0, 1e12);
+    deformationScale_->setValue(1.0);
+    deformationScale_->setKeyboardTracking(false);
+    deformationScale_->setButtonSymbols(QAbstractSpinBox::PlusMinus);
+    deformationScale_->installEventFilter(this);
+    deformationScale_->setStepType(QAbstractSpinBox::AdaptiveDecimalStepType);
+    deformationScale_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    deformationScale_->setToolTip(tr("显示坐标 = 原坐标 + 放大系数 × U。手动输入会关闭自动放大，不改变结果数值。"));
+    auto *scaleLabel = new QLabel(tr("放大系数"), card);
+    scaleLabel->setBuddy(deformationScale_);
+    unitScaleButton_ = new QToolButton(card);
+    unitScaleButton_->setObjectName(QStringLiteral("UnitScale"));
+    unitScaleButton_->setText(tr("1×"));
+    unitScaleButton_->setToolTip(tr("将显示系数设为 1"));
+    auto *scaleRow = new QHBoxLayout();
+    scaleRow->addWidget(scaleLabel);
+    scaleRow->addWidget(deformationScale_, 1);
+    scaleRow->addWidget(unitScaleButton_);
+    layout->addLayout(scaleRow);
+    connect(deformationCheck_, &QCheckBox::toggled, this, &MainWindow::updateDeformation);
+    connect(autoScaleCheck_, &QCheckBox::toggled, this, &MainWindow::updateDeformation);
+    connect(deformationScale_, &QDoubleSpinBox::valueChanged, this, [this] {
+        const QSignalBlocker block(autoScaleCheck_);
+        autoScaleCheck_->setChecked(false);
+        updateDeformation();
+    });
+    connect(unitScaleButton_, &QToolButton::clicked, this, [this] {
+        const QSignalBlocker block(deformationScale_);
+        const QSignalBlocker autoBlock(autoScaleCheck_);
+        deformationScale_->setValue(1.0);
+        autoScaleCheck_->setChecked(false);
+        updateDeformation();
+    });
     connect(stepCombo_, &QComboBox::currentIndexChanged, this, [this] {
         if (!showResultStep())
             appendLog(tr("无法显示该分析步的结果"));
@@ -362,7 +434,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
     if (watched == viewport_ && event->type() == QEvent::Resize)
         layoutOverlays();
     if (playFramesButton_ &&
-        ((watched == resultDialog_ && event->type() == QEvent::Hide) || (watched == frameNumber_ && event->type() == QEvent::FocusIn)))
+        ((watched == resultDialog_ && event->type() == QEvent::Hide) ||
+         ((watched == frameNumber_ || watched == deformationScale_) && event->type() == QEvent::FocusIn)))
         playFramesButton_->setChecked(false);
     return QMainWindow::eventFilter(watched, event);
 }
@@ -573,7 +646,10 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
     if (workspace_ == Workspace::Postprocess)
         syncModelStepToResult();
     updateActionStates();
-    updateResultDisplay();
+    if (workspace_ == Workspace::Postprocess)
+        updateDeformation();
+    else
+        updateResultDisplay();
     if (changed || workspace_ == Workspace::Postprocess)
         refreshConditionSymbols();
     return true;
@@ -722,6 +798,12 @@ void MainWindow::onOpenFile() {
             const QSignalBlocker componentBlocker(componentCombo_);  // 屏蔽分量选择框信号
             const QSignalBlocker contourBlocker(contourCheck_);  // 屏蔽云图开关信号
             const QSignalBlocker legendBlocker(legendCheck_);  // 屏蔽图例开关信号
+            const QSignalBlocker deformationBlocker(deformationCheck_);
+            const QSignalBlocker autoBlocker(autoScaleCheck_);
+            const QSignalBlocker scaleBlocker(deformationScale_);
+            deformationCheck_->setChecked(false);
+            autoScaleCheck_->setChecked(true);
+            deformationScale_->setValue(1.0);
             stepCombo_->clear();
             fieldCombo_->clear();
             componentCombo_->clear();
@@ -835,6 +917,7 @@ const FieldResultFrame *MainWindow::selectedFrame() const {
 }
 
 bool MainWindow::showResultStep() {
+    automaticScale_.reset();
     const auto *step = selectedStep();  // 获取当前选中的分析步结果
     if (!step)
         return false;
@@ -931,12 +1014,44 @@ bool MainWindow::showResultFrame(int index) {
         return false;
     const QSignalBlocker block(frameNumber_);
     frameNumber_->setValue(index + 1);
-    if (frame.frequency)
+    if (frame.frequency) {
         frameTimeLabel_->setText(tr("第 %1 阶 · %2 Hz").arg(index + 1).arg(*frame.frequency, 0, 'g', 8));
-    else
+        automaticScale_.reset();
+    } else {
         frameTimeLabel_->setText(index < 0 ? QString{} : tr("步时间 t = %1").arg(frame.nodal.time, 0, 'g', 8));
-    updateResultDisplay();
+    }
+    updateDeformation();
     return true;
+}
+
+void MainWindow::updateDeformation() {
+    // 首帧读入时视口仍显示前处理网格，待 switchWorkspace 完成切换再应用变形。
+    if (workspace_ != Workspace::Postprocess || !resultGrid_)
+        return;
+    const auto *frame = selectedFrame();
+    const bool available = frame && !frame->nodal.displacements.empty();
+    bool enabled = available && deformationCheck_->isChecked();
+    deformationCheck_->setEnabled(available);
+    deformationCheck_->setToolTip(available ? tr("按当前帧的节点位移 U 显示变形") : tr("当前分析步没有节点位移 U"));
+    if (enabled && autoScaleCheck_->isChecked()) {
+        if (!automaticScale_) {
+            const double factor = vtkBuilder::automaticDeformationScale(modelGrid_, *selectedStep(), frameSlider_->value());
+            automaticScale_ = QString::number(factor, 'g', 6).toDouble();
+        }
+        const QSignalBlocker block(deformationScale_);
+        deformationScale_->setValue(std::max(1e-8, *automaticScale_));
+    }
+    if (!viewport_->setDeformation(enabled ? deformationScale_->value() : 0.0)) {
+        const QSignalBlocker block(deformationCheck_);
+        deformationCheck_->setChecked(false);
+        enabled = false;
+        viewport_->setDeformation(0.0);
+        appendLog(tr("变形坐标无效，已恢复原始几何。请减小放大系数。"));
+    }
+    autoScaleCheck_->setEnabled(enabled);
+    deformationScale_->setEnabled(enabled);
+    unitScaleButton_->setEnabled(enabled);
+    updateResultDisplay();
 }
 
 void MainWindow::onSolve() {

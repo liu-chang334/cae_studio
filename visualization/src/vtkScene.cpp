@@ -191,6 +191,7 @@ void vtkScene::setMesh(vtkUnstructuredGrid *grid, bool resetView) {
     vtkSmartPointer<vtkUnstructuredGrid> incoming = grid;
     clear();
     grid_ = incoming;
+    referencePoints_ = grid_->GetPoints();
     auto mapper = vtkSmartPointer<vtkDataSetMapper>::New();
     mapper->SetInputData(grid_);
     mapper->ScalarVisibilityOff();
@@ -205,6 +206,59 @@ void vtkScene::setMesh(vtkUnstructuredGrid *grid, bool resetView) {
         resetCamera();
     else
         renderer_->ResetCameraClippingRange();
+}
+
+bool vtkScene::setDeformation(double scale) {
+    if (!grid_ || !referencePoints_ || !std::isfinite(scale))
+        return false;
+    auto *u = vtkDoubleArray::SafeDownCast(grid_->GetPointData()->GetArray("Displacements"));
+    const auto count = referencePoints_->GetNumberOfPoints();
+    vtkSmartPointer<vtkPoints> points = referencePoints_;
+    if (scale != 0.0 && u) {
+        if (u->GetNumberOfComponents() != 3 || u->GetNumberOfTuples() != count)
+            return false;
+        // 结果网格与原模型浅拷贝共享坐标。始终从原坐标计算，完成后再替换显示网格的点集。
+        points = vtkSmartPointer<vtkPoints>::New();
+        points->SetDataTypeToDouble();
+        points->SetNumberOfPoints(count);
+        for (vtkIdType i = 0; i < count; ++i) {
+            Point xyz, displacement;
+            referencePoints_->GetPoint(i, xyz.data());
+            u->GetTypedTuple(i, displacement.data());
+            for (int axis = 0; axis < 3; ++axis) {
+                xyz[axis] += scale * displacement[axis];
+                if (!std::isfinite(xyz[axis]))
+                    return false;
+            }
+            points->SetPoint(i, xyz.data());
+        }
+    } else if (grid_->GetPoints() == referencePoints_) {
+        return true;
+    }
+
+    grid_->SetPoints(points);
+    if (edgeActor_) {
+        auto *mapper = vtkPolyDataMapper::SafeDownCast(edgeActor_->GetMapper());
+        mapper->GetInput()->SetPoints(points);
+    }
+    if (edgeWaveActor_) {
+        renderer_->RemoveActor(edgeWaveActor_);
+        edgeWaveActor_ = nullptr;  // 下次刷新时仅在启用波纹的情况下重新生成
+    }
+    if (highlightedNode_) {
+        const auto id = *highlightedNode_;
+        clearHighlight();
+        highlightNode(id);
+    }
+    if (kinematicCouplingLines_) {
+        renderer_->RemoveActor2D(kinematicCouplingLines_);
+        kinematicCouplingLines_ = nullptr;
+        buildKinematicCouplingLines();
+    }
+    buildConditionSymbols();
+    setConditionVisibility(loadMode_, showBoundaries_);
+    renderer_->ResetCameraClippingRange();
+    return true;
 }
 
 void vtkScene::buildKinematicCouplingLines() {
@@ -229,6 +283,12 @@ void vtkScene::buildKinematicCouplingLines() {
 }
 
 void vtkScene::setConditionSymbols(const ConditionSymbols &symbols) {
+    conditions_ = symbols;
+    buildConditionSymbols();
+}
+
+void vtkScene::buildConditionSymbols() {
+    const auto &symbols = conditions_;
     for (auto *actor : {&loadSymbols_, &loadValues_, &boundarySymbols_, &boundaryBackdrop_}) {
         if (*actor)
             renderer_->RemoveActor2D(*actor);
@@ -337,6 +397,8 @@ void vtkScene::setConditionSymbols(const ConditionSymbols &symbols) {
 }
 
 void vtkScene::setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries) {
+    loadMode_ = loadMode;
+    showBoundaries_ = showBoundaries;
     if (loadSymbols_)
         loadSymbols_->SetVisibility(loadMode != LoadDisplayMode::Hidden);
     if (loadValues_)
@@ -700,6 +762,9 @@ void vtkScene::clear() {
     }
     // 3. 重置持有的所有指针
     meshActor_ = nullptr;
+    if (grid_ && referencePoints_)
+        grid_->SetPoints(referencePoints_);
+    referencePoints_ = nullptr;
     grid_ = nullptr;
     edgeActor_ = nullptr;
     edgeWaveActor_ = nullptr;
@@ -750,6 +815,7 @@ std::optional<MeshId> vtkScene::pickNode(int x, int y) {
 }
 
 void vtkScene::clearHighlight() {
+    highlightedNode_.reset();
     if (highlightActor_) {
         renderer_->RemoveActor(highlightActor_);  // 移除渲染器中的高亮对象
         highlightActor_ = nullptr;  // 将持有的高亮对象设为nullptr
@@ -776,6 +842,7 @@ void vtkScene::highlightCell(vtkIdType cellId) {
 }
 
 void vtkScene::highlightNode(vtkIdType pointId) {
+    highlightedNode_ = pointId;
     // 1. 拿坐标
     double xyz[3];
     grid_->GetPoint(pointId, xyz);
@@ -830,6 +897,8 @@ void vtkScene::setMeshRevealProgress(double progress) {
 void vtkScene::buildMeshEdges() {
     // 1. 提取所有边线
     auto extract = vtkSmartPointer<vtkExtractEdges>::New();
+    // 边线拓扑只提取一次，保留原始节点编号，切换振型或时间帧时直接更换坐标。
+    extract->UseAllPointsOn();
     extract->SetInputData(grid_);
     extract->Update();
     auto *edges = extract->GetOutput();
