@@ -6,6 +6,10 @@
 
 #include <optional>
 
+namespace linalg {
+class SparseSystemSolver;
+}
+
 /**
  * @brief 线性静力求解算法枚举
  */
@@ -37,6 +41,9 @@ struct LinearStaticResult {
  */
 class LinearStaticSolver {
 public:
+    // 供零移位模态步借用同一约化刚度分解。返回引用在下一次求解或重新分解前有效。
+    const linalg::SparseSystemSolver &prepareReduction(const RawLinearSystem &system, linalg::SparseSolverMethod method);
+
     /**
      * @brief 求解线性静力问题
      * @param system 施加位移边界条件前的完整线性系统及各自由度的指定位移

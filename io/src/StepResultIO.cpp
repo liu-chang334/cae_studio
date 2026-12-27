@@ -11,6 +11,9 @@
 namespace {
 constexpr char MagicV1[] = "CAEStudio fields v1\n";
 constexpr char MagicV2[] = "CAEStudio fields v2\n";
+constexpr char MagicV3[] = "CAEStudio fields v3\n";
+// v3 的模态步按阶次存放质量归一化 U，帧首的 double 为频率，可重复。
+constexpr quint8 MassModes = 64;
 constexpr int HashSize = 64;
 constexpr int MaximumStepNameSize = 4096;
 
@@ -72,11 +75,14 @@ bool StepResultIO::save(const QString &path, const MeshData &mesh, const std::ve
     out.setVersion(QDataStream::Qt_6_0);
     const bool hasRotationalResults = std::any_of(
         steps.begin(), steps.end(), [](const StepResult &step) { return step.fields.rotation || step.fields.reactionMoment; });
-    out.writeRawData(hasRotationalResults ? MagicV2 : MagicV1, sizeof(MagicV1) - 1);
+    const bool hasModes = std::any_of(steps.begin(), steps.end(), [](const StepResult &step) {
+        return !step.frames.empty() && step.frames.front().frequency.has_value();
+    });
+    out.writeRawData(hasModes ? MagicV3 : (hasRotationalResults ? MagicV2 : MagicV1), sizeof(MagicV1) - 1);
     out.writeRawData(inputHash.constData(), HashSize);
     out << quint64(mesh.nodes.size()) << quint64(mesh.elements.size()) << quint32(steps.size());
     const auto invalid = [&] {
-        error = QStringLiteral("分析步结果的时间、尺寸或数值无效");
+        error = QStringLiteral("分析步结果的时间、频率、尺寸或数值无效");
         return false;
     };
     const auto components = [&](const double *values, std::size_t count, bool allowNaN) {
@@ -93,16 +99,20 @@ bool StepResultIO::save(const QString &path, const MeshData &mesh, const std::ve
             return invalid();
         out << quint16(step.name.size());
         out.writeRawData(step.name.data(), static_cast<int>(step.name.size()));
-        out << encode(step.fields) << quint32(step.frames.size());
+        const bool modal = hasFrames && step.frames.front().frequency.has_value();
+        if (modal && encode(step.fields) != 1)
+            return invalid();
+        out << quint8(encode(step.fields) | (modal ? MassModes : 0)) << quint32(step.frames.size());
         double previous = -1.0;
         for (const auto &frame : step.frames) {
-            const auto time = frame.nodal.time;
-            if (!std::isfinite(time) || time < 0.0 || time <= previous ||
-                (step.fields.material() && (frame.material.time != time || frame.material.nodes.size() != mesh.nodes.size() ||
+            const double value = frame.frequency.value_or(frame.nodal.time);
+            if (modal != frame.frequency.has_value() || !std::isfinite(value) || value < 0.0 ||
+                (modal ? value < previous : value <= previous) ||
+                (step.fields.material() && (frame.material.time != value || frame.material.nodes.size() != mesh.nodes.size() ||
                                             frame.material.integrationPoints.size() != mesh.elements.size())))
                 return invalid();
-            previous = time;
-            out << time;
+            previous = value;
+            out << value;
             transferFields(
                 frame, step.fields,
                 [&](const auto &values) {
@@ -135,7 +145,7 @@ std::vector<StepResult> StepResultIO::load(const QString &path, const MeshData &
         return {};
     }
     const auto magic = file.read(sizeof(MagicV1) - 1);
-    if ((magic != MagicV1 && magic != MagicV2) || inputHash.size() != HashSize || file.read(HashSize) != inputHash) {
+    if ((magic != MagicV1 && magic != MagicV2 && magic != MagicV3) || inputHash.size() != HashSize || file.read(HashSize) != inputHash) {
         error = QStringLiteral("分析步结果版本不兼容或与当前 INP 不匹配，请重新求解");
         return {};
     }
@@ -171,7 +181,12 @@ std::vector<StepResult> StepResultIO::load(const QString &path, const MeshData &
         quint8 flags{};  // 分析步字段位掩码
         quint32 frames{};  // 分析步帧数
         in >> flags >> frames;
-        if (name.size() != nameSize || flags > (magic == MagicV2 ? 63 : 15) || (frames == 0) != (flags == 0) ||
+        const bool modal = magic == MagicV3 && (flags & MassModes);
+        if (modal && flags != (MassModes | 1))
+            return invalid();
+        if (modal)
+            flags &= ~MassModes;
+        if (name.size() != nameSize || flags > (magic == MagicV1 ? 15 : 63) || (frames == 0) != (flags == 0) ||
             in.status() != QDataStream::Ok)
             return invalid();
         auto &step = results.emplace_back();  // 新建分析步容器,添加到尾部
@@ -191,11 +206,16 @@ std::vector<StepResult> StepResultIO::load(const QString &path, const MeshData &
         double previous = -1.0;
         for (quint32 frameIndex = 0; frameIndex < frames; ++frameIndex) {  // 遍历所有帧
             auto &frame = step.frames.emplace_back();  // 新建帧,添加到尾部
-            in >> frame.nodal.time;  // 读取当前帧的时间
-            if (in.status() != QDataStream::Ok || !std::isfinite(frame.nodal.time) || frame.nodal.time < 0.0 ||
-                frame.nodal.time <= previous)
+            double value{};
+            in >> value;
+            if (in.status() != QDataStream::Ok || !std::isfinite(value) || value < 0.0 ||
+                (modal ? value < previous : value <= previous))
                 return invalid();
-            previous = frame.nodal.time;  // 把当前帧时间记到previous
+            previous = value;
+            if (modal)
+                frame.frequency = value;
+            else
+                frame.nodal.time = value;
             if (fields.material()) {  // 如果启用应力应变,初始化相关数组
                 frame.material.time = frame.nodal.time;
                 frame.material.nodes.resize(mesh.nodes.size());

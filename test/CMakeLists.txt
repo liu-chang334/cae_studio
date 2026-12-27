@@ -69,6 +69,7 @@ add_executable(DisplacementResultSmoke
     ../solver/analysis/src/ExplicitDynamicsSolver.cpp
     ../solver/analysis/src/NonlinearStaticSolver.cpp
     ../solver/analysis/src/StepAnalysis.cpp
+    ../solver/analysis/src/ModalSolver.cpp
     ../solver/elements/src/C3D8Element.cpp
     ../solver/elements/src/C3D10Element.cpp
     ../solver/materials/src/LinearElastic.cpp
@@ -87,3 +88,22 @@ vtk_module_autoinit(TARGETS DisplacementResultSmoke MODULES VTK::RenderingOpenGL
 set_target_properties(DisplacementResultSmoke PROPERTIES AUTOMOC OFF)
 
 include(nonlinear.cmake)
+
+add_executable(ModalSmoke
+    ModalSmoke.cpp
+    ../io/src/AbaqusInpReader.cpp
+    ../solver/analysis/src/AnalysisProblemBuilder.cpp
+    ../solver/analysis/src/ModalSolver.cpp
+    ../solver/analysis/src/KinematicDofs.cpp
+    ../solver/analysis/src/StiffnessAssembly.cpp
+    ../solver/materials/src/LinearElastic.cpp
+    ../solver/materials/src/MisesPlasticity.cpp
+    ../solver/elements/src/C3D4Element.cpp
+    ../solver/elements/src/C3D8Element.cpp
+    ../solver/elements/src/C3D10Element.cpp)
+target_include_directories(ModalSmoke PRIVATE
+    ../io/include ../model/include ../solver/analysis/include
+    ../solver/materials/include ../solver/elements/include)
+target_link_libraries(ModalSmoke PRIVATE CAEMath)
+set_target_properties(ModalSmoke PROPERTIES AUTOMOC OFF)
+add_test(NAME ModalSmoke COMMAND ModalSmoke "${CMAKE_CURRENT_SOURCE_DIR}/../abaqus/modal/modal.inp")

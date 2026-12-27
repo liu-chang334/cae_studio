@@ -1,6 +1,7 @@
 #pragma once
 
 #include "NativeSparsePcg.h"
+#include "PardisoSolver.h"
 #include "SparseCholesky.h"
 
 #include <optional>
@@ -17,6 +18,9 @@ public:
         case SparseSolverMethod::NativePcg:
             native_.emplace();
             break;
+        case SparseSolverMethod::Pardiso:
+            pardiso_.emplace();
+            break;
         default:
             throw std::invalid_argument("Unknown sparse solver");
         }
@@ -25,15 +29,30 @@ public:
     void factorize(const SparseMatrixX &matrix) {
         if (eigen_)
             eigen_->factorize(matrix);
+        else if (pardiso_)
+            pardiso_->factorize(matrix);
         else
             native_->factorize(matrix);
     }
 
-    VectorX solve(const VectorX &rhs) const { return eigen_ ? eigen_->solve(rhs) : native_->solve(rhs); }
+    VectorX solve(const VectorX &rhs) const {
+        if (pardiso_)
+            return pardiso_->solve(rhs);
+        return eigen_ ? eigen_->solve(rhs) : native_->solve(rhs);
+    }
+
+    Eigen::MatrixXd solveBlock(const Eigen::MatrixXd &rhs) const {
+        if (pardiso_)
+            return pardiso_->solveBlock(rhs);
+        if (eigen_)
+            return eigen_->solveBlock(rhs);
+        throw std::invalid_argument("Block solves require a sparse direct solver");
+    }
 
 private:
     std::optional<SparseCholesky> eigen_;
     std::optional<NativeSparsePcg> native_;
+    std::optional<PardisoSolver> pardiso_;
 };
 
 }  // namespace linalg

@@ -31,6 +31,14 @@ linalg::MatrixX C3D4Element::computeElasticStiffness() const {
     return computeStiffness(material_->initialElasticMatrix());
 }
 
+linalg::MatrixX C3D4Element::computeConsistentMass() const {
+    linalg::Matrix<4, 4> integrals{};
+    for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < 4; ++j)
+            integrals[i][j] = volume_ * (i == j ? 2.0 : 1.0) / 20.0;
+    return consistentMass(integrals, material_->density());
+}
+
 linalg::VectorX C3D4Element::computeLumpedMass() const {
     const auto density = material_->density();
     if (!density || !std::isfinite(*density) || *density <= 0.0)

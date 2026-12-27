@@ -3,8 +3,10 @@
 #include "AnalysisProblemBuilder.h"
 #include "ExplicitDynamicsSolver.h"
 #include "FEModel.h"
+#include "PardisoSolver.h"
 
 #include <algorithm>
+#include <chrono>
 #include <optional>
 #include <stdexcept>
 #include <utility>
@@ -25,16 +27,12 @@ std::vector<const AnalysisStep *> executableSteps(const FEModel &model) {
     bool staticPerturbation = false;
     for (const auto &step : model.steps) {
         const auto type = step.type();
-        if (type == AnalysisType::Frequency)
-            continue;
         steps.push_back(&step);
         if (type == AnalysisType::ExplicitDynamics)
             explicitDynamics = true;
         if (type == AnalysisType::Static && step.isPerturbation())
             staticPerturbation = true;
     }
-    if (steps.empty())
-        throw std::invalid_argument("当前没有可求解的分析步, 暂不支持模态求解");
     if (explicitDynamics && steps.size() != 1)
         throw std::invalid_argument("显式动力求解目前仅支持一个动力步");
     if (staticPerturbation && model.matDatabase.hasPlasticity())
@@ -68,8 +66,9 @@ void appendHistory(StepResult &result, std::vector<DisplacementFrame> &frames, s
 ///@brief 每次 solveSteps 独立持有分解缓存和已收敛状态,跨步复用
 class StepSolver {
 public:
-    StepSolver(LinearStaticConstraintMethod constraintMethod, linalg::MatrixStorage storage, linalg::SparseSolverMethod sparseMethod)
-        : constraintMethod_(constraintMethod), storage_(storage), sparseMethod_(sparseMethod) {}
+    StepSolver(const FEModel &model, LinearStaticConstraintMethod constraintMethod, linalg::MatrixStorage storage,
+               linalg::SparseSolverMethod sparseMethod)
+        : model_(model), constraintMethod_(constraintMethod), storage_(storage), sparseMethod_(sparseMethod) {}
 
     StepResult solve(const AnalysisStep &step, const AnalysisProblem &problem) {
         StepResult result{step.name, step.output.frequency == 0 ? ResultFields{} : step.output.fields, {}};
@@ -78,6 +77,42 @@ public:
     }
 
 private:
+    bool canShareReduction(const AnalysisStep &modal) const {
+        if (storage_ != linalg::MatrixStorage::Sparse || constraintMethod_ != LinearStaticConstraintMethod::Reduction ||
+            sparseMethod_ == linalg::SparseSolverMethod::NativePcg || modal.boundaries.empty())
+            return false;
+        // 只有静力步也需要相同的约束位置时，才尝试零移位。实际缓存还会核对完整自由度集合。
+        for (const auto &other : model_.steps)
+            if (other.type() == AnalysisType::Static &&
+                std::equal(modal.boundaries.begin(), modal.boundaries.end(), other.boundaries.begin(), other.boundaries.end(),
+                           [](const auto &a, const auto &b) {
+                               return a.degreeOfFreedom == b.degreeOfFreedom && a.target == b.target;
+                           }))
+                return true;
+        return false;
+    }
+
+    void solveProblem(const ModalProblem &problem, const AnalysisStep &step, StepResult &result) {
+        const auto direct = sparseMethod_ == linalg::SparseSolverMethod::NativePcg ? preferredDirectSolver(model_) : sparseMethod_;
+        const linalg::SparseSystemSolver *factor = nullptr;
+        if (canShareReduction(step)) {
+            try {
+                factor = &linearSolver_.prepareReduction(problem.system, direct);
+            } catch (const std::domain_error &) {
+                // 约束不足时 K 可能含刚体零模态，改由模态求解器移位分解。
+            }
+        }
+        auto modes = solveModes(problem, direct, factor);
+        result.fields = {result.fields.displacement};
+        if (!result.fields.displacement)
+            return;
+        for (auto &mode : modes) {
+            auto &frame = result.frames.emplace_back();
+            frame.frequency = mode.frequency;
+            frame.nodal.displacements = std::move(mode.displacements);
+        }
+    }
+
     void solveProblem(const RawLinearSystem &system, const AnalysisStep &step, StepResult &result) {
         const auto &solution =
             linearSolver_.solve(system, LinearStaticAlgorithm::Cholesky, constraintMethod_, result.fields, sparseMethod_);
@@ -127,6 +162,7 @@ private:
         appendHistory(result, solution.frames, solution.elasticFrames, 0.0);
     }
 
+    const FEModel &model_;
     LinearStaticConstraintMethod constraintMethod_;
     linalg::MatrixStorage storage_;
     linalg::SparseSolverMethod sparseMethod_;
@@ -136,18 +172,27 @@ private:
 
 }  // namespace
 
+linalg::SparseSolverMethod preferredDirectSolver(const FEModel &model) {
+    if (model.mesh.nodes.size() >= 3000 && !model.matDatabase.hasPlasticity() && linalg::PardisoSolver::available())
+        return linalg::SparseSolverMethod::Pardiso;
+    return linalg::SparseSolverMethod::EigenCholesky;
+}
+
 std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod, linalg::MatrixStorage storage,
-                                   linalg::SparseSolverMethod sparseMethod) {
+                                   linalg::SparseSolverMethod sparseMethod, const StepTiming &timing) {
     const auto steps = executableSteps(model);
     std::optional<AnalysisProblemBuilder> builder;
-    StepSolver solver(constraintMethod, storage, sparseMethod);
+    StepSolver solver(model, constraintMethod, storage, sparseMethod);
     std::vector<StepResult> results;
     results.reserve(steps.size());
     for (const auto *step : steps) {
         try {
+            const auto start = std::chrono::steady_clock::now();
             if (!builder)
                 builder.emplace(model, storage);
             results.push_back(solver.solve(*step, builder->build(*step)));
+            if (timing)
+                timing(step->name, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());
         } catch (const std::exception &error) {
             throw std::runtime_error("分析步 " + step->name + "：" + error.what());
         }

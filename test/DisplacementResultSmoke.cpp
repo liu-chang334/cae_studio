@@ -7,6 +7,7 @@
 #include "ElasticResultIO.h"
 #include "FEModel.h"
 #include "LinearStaticSolver.h"
+#include "PardisoSolver.h"
 #include "StepResultIO.h"
 #include "vtkBuilder.h"
 #include "vtkScene.h"
@@ -44,6 +45,7 @@
 #include <vtkUnstructuredGrid.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <filesystem>
 #include <iostream>
@@ -352,6 +354,9 @@ S, E
     const AnalysisProblemBuilder builder(model);
     const auto &brick = dynamic_cast<const C3D8Element &>(builder.element(1));
     const auto &tetra = dynamic_cast<const C3D4Element &>(builder.element(2));
+    const auto brickMass = brick.computeConsistentMass();
+    expect(near(brickMass(0, 0), 6.0 / 27) && near(brickMass(0, 3), 3.0 / 27) && brickMass(0, 1) == 0.0,
+           "C3D8R did not use full mass integration");
     expect(near(brick.volume(), 1.0) && near(tetra.volume(), 1.0 / 6.0), "Incorrect brick or tetrahedron volume");
 
     const auto results = solveSteps(model, LinearStaticConstraintMethod::Reduction);
@@ -552,6 +557,9 @@ S, E
     const auto near = [](double value, double expected) { return std::abs(value - expected) < 1e-9; };
     const AnalysisProblemBuilder analysis(model);
     const auto &element = dynamic_cast<const C3D10Element &>(analysis.element(1));
+    const auto consistent = element.computeConsistentMass();
+    expect(near(consistent(0, 0), 1.0 / 70) && near(consistent(12, 12), 8.0 / 105),
+           "C3D10 consistent mass integrals are incorrect");
     const auto ke = element.computeElasticStiffness();
     expect(ke.rows() == 30 && ke.cols() == 30 && near(ke(0, 0), 200.0) && near(element.volume(), 1.0 / 6.0),
            "C3D10 stiffness or volume did not match the unit tetrahedron");
@@ -810,6 +818,20 @@ Base, 1, 3
     const auto &imposed = eigen.at(0).frames.at(0).nodal;
     const auto &loaded = eigen.at(1).frames.at(0).nodal;
     const auto near = [](double actual, double expected) { return std::abs(actual - expected) < 1e-9; };
+    // 耦合端面仅保留绕 z 转动。单位转角位移 u_x=x(0.5-y)，单位密度下广义质量为 1/36。
+    auto coupledModal = model;
+    coupledModal.matDatabase.materials.front().density = 1.0;
+    coupledModal.steps.erase(coupledModal.steps.begin());
+    coupledModal.steps.front().parameters = FrequencyStep{1};
+    coupledModal.steps.front().loads.clear();
+    const auto modes = solveSteps(coupledModal, LinearStaticConstraintMethod::Reduction);
+    const auto &mode = modes.at(0).frames.at(0);
+    expect(mode.frequency && near(*mode.frequency, std::sqrt(36 * rotationalStiffness) / (2 * std::acos(-1.0))),
+           "Coupled mode used the wrong rotational mass or stiffness");
+    const double scale = mode.nodal.displacements.at(3) / unitRotation[3];
+    expect(near(std::abs(scale), 6.0), "Coupled mode was not mass normalized");
+    for (std::size_t i = 0; i < unitRotation.size(); ++i)
+        expect(near(mode.nodal.displacements.at(i), scale * unitRotation[i]), "Coupled shape did not expand to physical nodes");
     expect(near(imposed.rotations.at(26), 0.01) && near(imposed.reactionMoments.at(26), 0.01 * rotationalStiffness - 1.0) &&
                near(imposed.reactions.at(24), forceAtReference),
            "Coupled prescribed rotation or reference reactions did not match the element stiffness");
@@ -991,11 +1013,79 @@ U, RF
            "Default step did not solve with the updated conditions");
 
     auto mixed = legacy.model;
-    mixed.steps.insert(mixed.steps.begin(), AnalysisStep{"Modal", 1.0, FrequencyStep{}});
-    const auto skipped = solveSteps(mixed, LinearStaticConstraintMethod::Reduction);
-    expect(skipped.size() == 1 && skipped.front().name == "Step-1" &&
-               skipped.front().frames.front().nodal.displacements == legacyResults.front().frames.front().nodal.displacements,
-           "Skipping a leading modal step changed the first static step");
+    const auto readModal = [&](const QByteArray &procedure) {
+        QFile file(directory.filePath(QStringLiteral("modal.inp")));
+        const QByteArray data = deck.left(deck.indexOf("*Step")) + "*Step, name=MODES, perturbation\n" + procedure +
+                                "*Output, field\n*Node Output\nU\n*End Step\n";
+        expect(file.open(QIODevice::WriteOnly) && file.write(data) == data.size(), "Could not write modal INP");
+        file.close();
+        return reader.read(file.fileName().toStdWString());
+    };
+    for (const auto *bad : {"*Frequency\n", "*Frequency\n0,\n", "*Frequency\n5,100\n", "*Frequency\n2\n3\n",
+                            "*Frequency, eigensolver=Subspace\n2\n", "*Frequency, normalization=Displacement\n2\n"})
+        expect(!readModal(bad).success(), "Invalid or unsupported frequency option was silently accepted");
+    auto modalOnly = readModal("*Frequency, eigensolver=Lanczos, normalization=MASS\n5,\n");
+    expect(modalOnly.success(), "Modal-only INP failed to import");
+    bool missingDensity = false;
+    try {
+        solveSteps(modalOnly.model, LinearStaticConstraintMethod::Reduction);
+    } catch (const std::runtime_error &error) {
+        missingDensity = std::string(error.what()).find("*DENSITY") != std::string::npos;
+    }
+    expect(missingDensity, "Missing modal density was not diagnosed");
+    modalOnly.model.matDatabase.materials.front().density = 1.0;
+    const auto modalResults = solveSteps(modalOnly.model, LinearStaticConstraintMethod::Reduction);
+    expect(modalResults.size() == 1 && modalResults.front().frames.size() == 5 &&
+               modalResults.front().frames.front().frequency.value() > 0.0, "Modal-only INP did not solve");
+
+    // 相同支承先做零移位模态分析再做两次静力，最后改变支承检查缓存失效。
+    auto shared = modalOnly.model;
+    auto load = model.model.steps.front();
+    load.boundaries = shared.steps.front().boundaries;
+    shared.steps.push_back(load);
+    load.loads.front().magnitude *= 2;
+    shared.steps.push_back(load);
+    load.boundaries.push_back({MeshId{2}, 1, 0.0});
+    shared.steps.push_back(load);
+    const auto dense = solveSteps(shared, LinearStaticConstraintMethod::Reduction, linalg::MatrixStorage::Dense);
+    for (auto method : {linalg::SparseSolverMethod::EigenCholesky, linalg::SparseSolverMethod::Pardiso}) {
+        if (method == linalg::SparseSolverMethod::Pardiso && !linalg::PardisoSolver::available())
+            continue;
+        std::size_t completed = 0;
+        const auto results = solveSteps(shared, LinearStaticConstraintMethod::Reduction, linalg::MatrixStorage::Sparse, method,
+                                        [&](const auto &name, double seconds) {
+                                            expect(name == shared.steps.at(completed++).name && seconds >= 0, "Step timer mismatch");
+                                        });
+        expect(completed == shared.steps.size(), "Missing step timing");
+        for (std::size_t i = 0; i < 5; ++i)
+            expect(std::abs(results[0].frames.at(i).frequency.value() - modalResults[0].frames[i].frequency.value()) < 1e-8,
+                   "Zero-shift and shifted modal frequencies disagree");
+        for (std::size_t i = 1; i < shared.steps.size(); ++i) {
+            const auto &expected = dense.at(i).frames.at(0).nodal.displacements;
+            const auto &actual = results.at(i).frames.at(0).nodal.displacements;
+            for (std::size_t d = 0; d < expected.size(); ++d)
+                expect(std::abs(actual.at(d) - expected[d]) < 1e-10, "Static step used stale or shifted factors");
+        }
+    }
+    mixed.matDatabase.materials.front().density = 1.0;
+    mixed.steps.insert(mixed.steps.begin(), AnalysisStep{"Modal", 1.0, FrequencyStep{7}});
+    const auto combined = solveSteps(mixed, LinearStaticConstraintMethod::Reduction);
+    expect(combined.size() == 2 && combined.front().frames.size() == 7 && combined.back().name == "Step-1" &&
+               combined.back().frames.front().nodal.displacements == legacyResults.front().frames.front().nodal.displacements,
+           "A leading modal step was lost or changed the first static step");
+    const auto mixedPath = directory.filePath(QStringLiteral("mixed.results"));
+    const QByteArray mixedHash(64, 'a');
+    QString mixedError;
+    expect(StepResultIO::save(mixedPath, mixed.mesh, combined, mixedHash, mixedError), "Could not save mixed results");
+    const auto restored = StepResultIO::load(mixedPath, mixed.mesh, mixedHash, mixedError);
+    expect(restored.size() == 2 && !restored.back().frames.at(0).frequency, "Mixed results lost their frame type");
+    for (std::size_t i = 0; i < 7; ++i) {
+        const auto &frame = restored.front().frames.at(i);
+        expect(frame.frequency && (i < 6 ? *frame.frequency == 0.0 : *frame.frequency > 0.0) &&
+                   frame.frequency == combined.front().frames[i].frequency && frame.nodal.time == 0.0 &&
+                   frame.nodal.displacements == combined.front().frames[i].nodal.displacements,
+               "Rigid modes or mass-normalized shapes did not survive the results round trip");
+    }
     mixed.steps.push_back(AnalysisStep{"Dynamic", 1.0, ExplicitDynamicsStep{}});
     bool rejectedMix = false;
     try {
@@ -1250,10 +1340,83 @@ U, RF
            "Plastic state did not survive a step with suppressed output, or frame sampling was incorrect");
 }
 
+struct FieldError {
+    double delta = 0.0, scale = 0.0;
+    template <class Values> void add(const Values &a, const Values &b, double sign = 1) {
+        expect(a.size() == b.size(), "Result field dimensions changed");
+        for (std::size_t d = 0; d < a.size(); ++d) {
+            if (std::isnan(a[d]) && std::isnan(b[d]))
+                continue;
+            delta += std::pow(a[d] - sign * b[d], 2);
+            scale += b[d] * b[d];
+        }
+    }
+    double relative() const { return scale == 0 ? std::sqrt(delta) : std::sqrt(delta / scale); }
+};
+
+// 显式调用才运行梁算例。结果写入临时目录，保留用户的参考文件。
+void benchmark(const char *inputPath, const char *referencePath) {
+    const auto input = AbaqusInpReader{}.read(inputPath);
+    expect(input.success(), input.error.c_str());
+    const auto &model = input.model;
+    QTemporaryDir directory;
+    QString error;
+    const auto hash = DisplacementResultIO::fingerprint(QString::fromLocal8Bit(inputPath), error);
+    expect(directory.isValid() && !hash.isEmpty(), "Benchmark setup failed");
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    const auto method = preferredDirectSolver(model);
+    std::cout << (method == linalg::SparseSolverMethod::Pardiso ? "PARDISO" : "Eigen") << std::endl;
+    const auto result = solveSteps(model, LinearStaticConstraintMethod::Reduction, linalg::MatrixStorage::Sparse, method,
+                                   [](const auto &name, double elapsed) { std::cout << name << " " << elapsed << " s" << std::endl; });
+    const auto solved = Clock::now();
+    expect(StepResultIO::save(directory.filePath("test.results"), model.mesh, result, hash, error), "Benchmark save failed");
+    std::cout << "Solve " << std::chrono::duration<double>(solved - start).count() << " s, solve + save "
+              << std::chrono::duration<double>(Clock::now() - start).count() << " s" << std::endl;
+    const auto reference = StepResultIO::load(QString::fromLocal8Bit(referencePath), model.mesh, hash, error);
+    expect(result.size() == reference.size(), "Reference result missing or incompatible");
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        const auto &step = result[i];
+        expect(step.name == reference[i].name && step.frames.size() == reference[i].frames.size(), "Step mismatch");
+        for (std::size_t j = 0; j < step.frames.size(); ++j) {
+            const auto &a = step.frames[j];
+            const auto &b = reference[i].frames[j];
+            const auto &u = a.nodal.displacements;
+            const auto &v = b.nodal.displacements;
+            expect(u.size() == v.size() && !u.empty(), "Missing displacements");
+            const double sign = a.frequency && std::inner_product(u.begin(), u.end(), v.begin(), 0.0) < 0 ? -1 : 1;
+            FieldError displacement, reaction, moment, stress, strain;
+            displacement.add(u, v, sign);
+            reaction.add(a.nodal.reactions, b.nodal.reactions);
+            moment.add(a.nodal.reactionMoments, b.nodal.reactionMoments);
+            const auto &points = a.material.integrationPoints;
+            const auto &expected = b.material.integrationPoints;
+            expect(points.size() == expected.size(), "Element result dimensions changed");
+            for (std::size_t e = 0; e < points.size(); ++e) {
+                expect(points[e].size() == expected[e].size(), "Integration point count changed");
+                for (std::size_t p = 0; p < points[e].size(); ++p) {
+                    stress.add(points[e][p].stress, expected[e][p].stress);
+                    strain.add(points[e][p].strain, expected[e][p].strain);
+                }
+            }
+            std::cout << step.name << " " << a.frequency.value_or(0) << " relative errors U " << displacement.relative()
+                      << " RF " << reaction.relative() << " RM " << moment.relative() << " S " << stress.relative()
+                      << " E " << strain.relative() << '\n';
+            for (const auto &metric : {displacement, reaction, moment, stress, strain})
+                expect(metric.relative() <= 1e-6, "Result mismatch");
+            expect(a.frequency.has_value() == b.frequency.has_value() &&
+                       (!a.frequency || std::abs(*a.frequency - *b.frequency) <= 1e-8 * *b.frequency), "Frequency mismatch");
+        }
+    }
+}
 }  // namespace
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string(argv[1]) == "--benchmark") {
+            benchmark(argv[2], argv[3]);
+            return 0;
+        }
         checkResults();
         checkNodalResults();
         checkC3D8RAndC3D4();

@@ -18,6 +18,7 @@ std::size_t AnalysisProblemBuilder::addElement(std::unique_ptr<SolidElement3D> e
         throw std::invalid_argument("Cannot add a null element");
     elements_.push_back({std::move(element), sourceId});
     problem_.reset();
+    sparseStiffness_.reset();
     return elements_.size();
 }
 
@@ -25,6 +26,7 @@ void AnalysisProblemBuilder::removeElement(std::size_t number) {
     const auto index = static_cast<std::ptrdiff_t>(indexOf(number));
     elements_.erase(elements_.begin() + index);
     problem_.reset();
+    sparseStiffness_.reset();
 }
 
 std::size_t AnalysisProblemBuilder::globalDofIndex(MeshId nodeId, int direction) const {
@@ -152,7 +154,7 @@ const AnalysisProblem &AnalysisProblemBuilder::buildProblem(const StaticStep &pa
         return *problem_;
     }
     if (!problem_ || !std::holds_alternative<RawLinearSystem>(*problem_))
-        problem_ = buildLinearStaticSystem();
+        problem_ = buildElasticSystem(storage_);
     auto &system = std::get<RawLinearSystem>(*problem_);
     system.originalRhs = std::move(conditions.forces);
     system.prescribedValues = std::move(conditions.prescribed);
@@ -163,14 +165,33 @@ const AnalysisProblem &AnalysisProblemBuilder::buildProblem(const ExplicitDynami
     return problem_.emplace(buildExplicitDynamicsProblem(nodalConditions(step)));
 }
 
-const AnalysisProblem &AnalysisProblemBuilder::buildProblem(const FrequencyStep &, const AnalysisStep &) {
-    throw std::invalid_argument("暂不支持模态求解");
+const AnalysisProblem &AnalysisProblemBuilder::buildProblem(const FrequencyStep &parameters, const AnalysisStep &step) {
+    if (hasPlasticity_ || elements_.empty())
+        throw std::invalid_argument("模态分析需要线弹性实体单元");
+    if (!parameters.modeCount || *parameters.modeCount == 0)
+        throw std::invalid_argument("模态阶数必须为正整数");
+    if (!step.loads.empty())
+        throw std::invalid_argument("自由振动模态步不支持外载荷");
+    auto conditions = nodalConditions(step);
+    std::vector<std::size_t> freeDofs;
+    for (std::size_t i = 0; i < conditions.prescribed.size(); ++i) {
+        if (!conditions.prescribed[i])
+            freeDofs.push_back(i);
+        else if (*conditions.prescribed[i] != 0.0)
+            throw std::invalid_argument("模态分析仅支持齐次位移约束");
+    }
+    if (*parameters.modeCount > freeDofs.size())
+        throw std::invalid_argument("请求的模态阶数超过可用自由度数 " + std::to_string(freeDofs.size()));
+    auto system = buildElasticSystem(linalg::MatrixStorage::Sparse);
+    system.originalRhs = std::move(conditions.forces);
+    system.prescribedValues = std::move(conditions.prescribed);
+    return problem_.emplace(ModalProblem{globalDofCount(), std::move(system), std::move(freeDofs), *parameters.modeCount});
 }
 
 AnalysisProblemBuilder::NodalConditions AnalysisProblemBuilder::nodalConditions(const AnalysisStep &step) const {
     const bool dynamic = step.type() == AnalysisType::ExplicitDynamics;
     if (kinematicDofs_ && dynamic)
-        throw std::invalid_argument("Kinematic coupling is currently supported for static analysis only");
+        throw std::invalid_argument("Explicit dynamics does not support kinematic coupling");
     const auto size = kinematicDofs_ ? kinematicDofs_->independentSize() : globalDofCount();
     NodalConditions conditions;
     conditions.forces.assign(size, 0.0);
@@ -252,24 +273,27 @@ std::vector<AnalysisElement> AnalysisProblemBuilder::analysisElements() const {
     return elements;
 }
 
-RawLinearSystem AnalysisProblemBuilder::buildLinearStaticSystem() const {
+RawLinearSystem AnalysisProblemBuilder::buildElasticSystem(linalg::MatrixStorage storage) {
     auto elements = analysisElements();
     const auto assemble = [&elements](auto &stiffness) {
         for (const auto &entry : elements)
             addElementStiffness(stiffness, entry.element->computeElasticStiffness(), entry.globalDofs);
     };
-    if (storage_ == linalg::MatrixStorage::Dense) {
+    if (storage == linalg::MatrixStorage::Dense) {
         linalg::MatrixX stiffness(globalDofCount(), globalDofCount());
         assemble(stiffness);
         if (kinematicDofs_)
             stiffness = kinematicDofs_->projectStiffness(stiffness);
         return {std::move(stiffness), {}, {}, std::move(elements), kinematicDofs_};
     }
-    auto stiffness = makeStiffnessPattern(globalDofCount(), elements);
-    assemble(stiffness);
-    if (kinematicDofs_)
-        stiffness = kinematicDofs_->projectStiffness(stiffness);
-    return {std::make_shared<const linalg::SparseMatrixX>(std::move(stiffness)), {}, {}, std::move(elements), kinematicDofs_};
+    if (!sparseStiffness_) {
+        auto stiffness = makeStiffnessPattern(globalDofCount(), elements);
+        assemble(stiffness);
+        if (kinematicDofs_)
+            stiffness = kinematicDofs_->projectStiffness(stiffness);
+        sparseStiffness_ = std::make_shared<const linalg::SparseMatrixX>(std::move(stiffness));
+    }
+    return {sparseStiffness_, {}, {}, std::move(elements), kinematicDofs_};
 }
 
 ExplicitDynamicsProblem AnalysisProblemBuilder::buildExplicitDynamicsProblem(NodalConditions conditions) const {

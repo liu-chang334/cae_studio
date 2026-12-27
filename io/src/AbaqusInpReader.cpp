@@ -272,9 +272,16 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     if (!perturbationFlag)
                         section = Section::StaticTime;
                 } else if (keyword == "*FREQUENCY" && perturbationFlag) {
+                    const auto solver = toUpperAscii(keywordValue(fields, "EIGENSOLVER"));
+                    const auto normalization = toUpperAscii(keywordValue(fields, "NORMALIZATION"));
+                    if (fields.size() != 1u + !solver.empty() + !normalization.empty() ||
+                        (!solver.empty() && solver != "LANCZOS") || (!normalization.empty() && normalization != "MASS")) {
+                        result.error = lineMessage(lineNumber, "*FREQUENCY 仅支持 EIGENSOLVER=LANCZOS, NORMALIZATION=MASS");
+                        return result;
+                    }
                     step.parameters.emplace<FrequencyStep>();
+                    step.output.fields = {true};
                     section = Section::FrequencyData;
-                    result.warnings.push_back(lineMessage(lineNumber, "已读取模态步 " + step.name + "，当前求解器暂不计算模态"));
                 } else if (keyword == "*DYNAMIC" && hasKeywordFlag(fields, "EXPLICIT")) {
                     directExplicitTime = hasKeywordFlag(fields, "DIRECT USER CONTROL");
                     if (perturbationFlag || fields.size() != (directExplicitTime ? 3u : 2u)) {
@@ -311,6 +318,11 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             } else if (keyword == "*END STEP") {
                 if (stepState != StepState::InStep) {
                     result.error = lineMessage(lineNumber, "*END STEP 缺少对应的 *STEP");
+                    return result;
+                }
+                const auto *frequency = std::get_if<FrequencyStep>(&model.steps.back().parameters);
+                if (frequency && !frequency->modeCount) {
+                    result.error = lineMessage(stepLine, "*FREQUENCY 缺少模态阶数");
                     return result;
                 }
                 if (model.steps.back().type() == AnalysisType::ExplicitDynamics && !stepKeywords.back().hasTimeData) {
@@ -659,10 +671,15 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             }
             materialDensity = density;
         } else if (section == Section::FrequencyData) {
+            while (!parts.empty() && parts.back().empty())
+                parts.pop_back();
             MeshId modeCount{};
-            if (parseId(parts.front(), modeCount) && modeCount > 0)
-                std::get<FrequencyStep>(model.steps.back().parameters).modeCount = static_cast<std::size_t>(modeCount);
-            section = Section::None;
+            auto &frequency = std::get<FrequencyStep>(model.steps.back().parameters);
+            if (frequency.modeCount || parts.size() != 1 || !parseId(parts.front(), modeCount) || modeCount <= 0) {
+                result.error = lineMessage(lineNumber, "*FREQUENCY 需要一行正整数模态阶数，暂不支持频率范围等附加参数");
+                return result;
+            }
+            frequency.modeCount = static_cast<std::size_t>(modeCount);
         } else if (section == Section::ExplicitTime) {
             while (!parts.empty() && parts.back().empty())
                 parts.pop_back();
@@ -878,8 +895,14 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         if (!keywords.fieldOutput) {
             if (keywords.clearsFieldOutput)
                 step.output.fields = {};
-            else if (previousOutput)
+            else if (previousOutput && previousOutput->type() == step.type())
                 step.output = previousOutput->output;
+        }
+        if (step.type() == AnalysisType::Frequency) {
+            const auto &fields = step.output.fields;
+            if (fields.material() || fields.reaction || fields.rotation || fields.reactionMoment)
+                result.warnings.push_back("模态步 " + step.name + " 仅输出节点振型 U");
+            step.output.fields = {fields.displacement};
         }
         if (isPerturbation) {
             perturbation = &step;

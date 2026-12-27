@@ -8,7 +8,7 @@
 namespace linalg {
 
 enum class MatrixStorage { Sparse, Dense };
-enum class SparseSolverMethod { EigenCholesky, NativePcg };
+enum class SparseSolverMethod { EigenCholesky, NativePcg, Pardiso };
 using SparseMatrixX = Eigen::SparseMatrix<double>;
 
 // indices 必须按原矩阵下标严格递增。

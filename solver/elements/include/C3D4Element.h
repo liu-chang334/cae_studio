@@ -10,6 +10,7 @@ public:
     double volume() const { return volume_; }
     linalg::MatrixX computeElasticStiffness() const override;
     linalg::VectorX computeLumpedMass() const override;
+    linalg::MatrixX computeConsistentMass() const override;
     void updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state,
                           bool strainOnly = false) const override;
     void computeTrialResponse(const ElementState &state, linalg::VectorX &force, linalg::MatrixX &tangent) const override;

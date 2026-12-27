@@ -37,6 +37,7 @@ public:
      * @return 单元的集中质量矩阵的对角项, 维度为24
      */
     linalg::VectorX computeLumpedMass() const override;
+    linalg::MatrixX computeConsistentMass() const override;
 
     /// @brief 更新单元的试算状态
     /// @param elementDisplacements 单元节点位移(全量), 维度为24x1

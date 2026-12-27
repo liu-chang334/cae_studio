@@ -136,7 +136,7 @@ struct LinearStaticSolver::SparseFactorization {
         if (constraintMethod == LinearStaticConstraintMethod::Penalty) {
             if (!factor)
                 return {};
-            if (sparseMethod == linalg::SparseSolverMethod::EigenCholesky || prescribed.empty())
+            if (sparseMethod != linalg::SparseSolverMethod::NativePcg || prescribed.empty())
                 return factor->solve(penaltyRhs(system, prescribed, penalty));
             // 以指定位移为基准求修正量，避免乘大数产生的大右端项掩盖自由自由度的残差。
             auto displacements = prescribedDisplacements(system, indices);
@@ -165,6 +165,11 @@ struct LinearStaticSolver::SparseFactorization {
         return displacements;
     }
 
+    bool matches(const RawLinearSystem::SparseCoefficients &matrix, const ConstraintIndices &indices,
+                 LinearStaticConstraintMethod method, linalg::SparseSolverMethod solver) const {
+        return original == matrix && constraintMethod == method && sparseMethod == solver && prescribed == indices.prescribedIndices;
+    }
+
     RawLinearSystem::SparseCoefficients original;
     std::vector<std::size_t> prescribed;
     LinearStaticConstraintMethod constraintMethod;
@@ -172,6 +177,22 @@ struct LinearStaticSolver::SparseFactorization {
     double penalty = 0.0;
     std::optional<linalg::SparseSystemSolver> factor;
 };
+
+const linalg::SparseSystemSolver &LinearStaticSolver::prepareReduction(const RawLinearSystem &system,
+                                                                     linalg::SparseSolverMethod method) {
+    const auto &matrix = std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
+    if (!matrix)
+        throw std::invalid_argument("Modal reduction requires a stiffness matrix");
+    const auto indices = collectConstraintIndices(system, matrix->rows(), matrix->cols());
+    if (indices.freeIndices.empty() || method == linalg::SparseSolverMethod::NativePcg)
+        throw std::invalid_argument("Modal reduction requires free DOFs and a direct solver");
+    constexpr auto reduction = LinearStaticConstraintMethod::Reduction;
+    if (!sparseFactorization_ || !sparseFactorization_->matches(matrix, indices, reduction, method)) {
+        sparseFactorization_.reset();
+        sparseFactorization_ = std::make_shared<SparseFactorization>(matrix, indices, reduction, method);
+    }
+    return sparseFactorization_->factor.value();
+}
 
 const LinearStaticResult &LinearStaticSolver::solve(const RawLinearSystem &system, LinearStaticAlgorithm algorithm,
                                                     LinearStaticConstraintMethod constraintMethod, const ResultFields &fields,
@@ -194,9 +215,7 @@ const LinearStaticResult &LinearStaticSolver::solve(const RawLinearSystem &syste
         displacements = constraintMethod == LinearStaticConstraintMethod::Reduction ? solveDenseByReduction(*dense, system, indices)
                                                                                     : solveDenseByPenalty(*dense, system, indices);
     } else {
-        if (!sparseFactorization_ || sparseFactorization_->original != sparse ||
-            sparseFactorization_->constraintMethod != constraintMethod || sparseFactorization_->sparseMethod != sparseMethod ||
-            sparseFactorization_->prescribed != indices.prescribedIndices) {
+        if (!sparseFactorization_ || !sparseFactorization_->matches(sparse, indices, constraintMethod, sparseMethod)) {
             sparseFactorization_.reset();
             sparseFactorization_ = std::make_shared<SparseFactorization>(sparse, indices, constraintMethod, sparseMethod);
         }

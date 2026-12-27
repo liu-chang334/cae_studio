@@ -2,6 +2,7 @@
 
 #include "ExplicitDynamicsProblem.h"
 #include "Matrix.h"
+#include "ModalSolver.h"
 #include "NonlinearStaticSolver.h"
 #include "RawLinearSystem.h"
 #include "SolidElement3D.h"
@@ -18,7 +19,7 @@ struct StaticStep;
 struct ExplicitDynamicsStep;
 struct FrequencyStep;
 
-using AnalysisProblem = std::variant<RawLinearSystem, NonlinearStaticProblem, ExplicitDynamicsProblem>;
+using AnalysisProblem = std::variant<RawLinearSystem, NonlinearStaticProblem, ExplicitDynamicsProblem, ModalProblem>;
 
 /**
  * @brief 为同一模型的各分析步构建计算问题，复用单元和静力装配结果。
@@ -107,7 +108,7 @@ private:
     const AnalysisProblem &buildProblem(const StaticStep &parameters, const AnalysisStep &step);
     const AnalysisProblem &buildProblem(const ExplicitDynamicsStep &, const AnalysisStep &step);
     const AnalysisProblem &buildProblem(const FrequencyStep &, const AnalysisStep &);
-    RawLinearSystem buildLinearStaticSystem() const;
+    RawLinearSystem buildElasticSystem(linalg::MatrixStorage storage);
     ExplicitDynamicsProblem buildExplicitDynamicsProblem(NodalConditions conditions) const;
 
     std::vector<std::size_t> elementDofs(const SolidElement3D &element) const;
@@ -117,6 +118,7 @@ private:
     linalg::MatrixStorage storage_;
     bool hasPlasticity_;
     std::optional<AnalysisProblem> problem_;
+    RawLinearSystem::SparseCoefficients sparseStiffness_;
 
     /**
      * @brief 计算模型中的单元实体

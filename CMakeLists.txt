@@ -43,7 +43,8 @@ message(STATUS "Qt6_DIR: ${Qt6_DIR}")
 message(STATUS "VTK_DIR: ${VTK_DIR}")
 
 # 将公共矩阵运算编译成静态库
-add_library(CAEMath STATIC solver/math/src/Matrix.cpp solver/math/src/SparseMatrix.cpp solver/math/src/NativeSparsePcg.cpp)
+add_library(CAEMath STATIC solver/math/src/Matrix.cpp solver/math/src/SparseMatrix.cpp
+    solver/math/src/NativeSparsePcg.cpp solver/math/src/PardisoSolver.cpp)
 
 # 让CAEMath及链接它的目标能找到公开头文件
 target_include_directories(CAEMath PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/solver/math/include")
@@ -83,6 +84,7 @@ add_executable(CAEStudio WIN32
   solver/analysis/src/ExplicitDynamicsSolver.cpp # 显式动力求解器实现
   solver/analysis/src/LinearStaticSolver.cpp # 线性静力求解器实现
   solver/analysis/src/StepAnalysis.cpp
+  solver/analysis/src/ModalSolver.cpp
   solver/analysis/src/StiffnessAssembly.cpp
   solver/analysis/src/KinematicDofs.cpp
 )
@@ -133,7 +135,15 @@ if(WIN32)
     set(bin_manifest_header [=[<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="bin" version="1.0.0.0" />
 ]=])
-    # 开发目录沿用原有的 DLL 搜索路径，安装时才填入重定向列表。
+    # 开发目录将链接目标的运行库放在 EXE 旁，防止 PATH 中另一套 Qt 抢先加载。
+    # Qt 插件从同一套 SDK 读取。安装目录仍使用下方部署脚本生成的独立 qt.conf。
+    add_custom_command(TARGET CAEStudio POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                $<TARGET_RUNTIME_DLLS:CAEStudio> "$<TARGET_FILE_DIR:CAEStudio>"
+        COMMAND_EXPAND_LISTS VERBATIM
+    )
+    file(GENERATE OUTPUT "$<TARGET_FILE_DIR:CAEStudio>/qt.conf"
+        CONTENT "[Paths]\nPrefix = $<TARGET_FILE_DIR:Qt6::Core>/..\n")
     file(GENERATE OUTPUT "$<TARGET_FILE_DIR:CAEStudio>/bin.manifest"
         CONTENT "${bin_manifest_header}</assembly>\n")
 

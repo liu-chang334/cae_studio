@@ -4,6 +4,7 @@
 #include "ElasticResultIO.h"
 #include "MeshViewport.h"
 #include "MinimalUi.h"
+#include "PardisoSolver.h"
 #include "StepResultIO.h"
 #include "vtkBuilder.h"
 
@@ -14,6 +15,7 @@
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -29,6 +31,7 @@
 #include <QMessageBox>
 #include <QPalette>
 #include <QPlainTextEdit>
+#include <QPromise>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QSlider>
@@ -48,7 +51,11 @@
 
 namespace {
 
-const char *analysisKeyword(AnalysisType type) { return type == AnalysisType::ExplicitDynamics ? "*Dynamic, Explicit" : "*Static"; }
+const char *analysisKeyword(AnalysisType type) {
+    if (type == AnalysisType::Frequency)
+        return "*Frequency";
+    return type == AnalysisType::ExplicitDynamics ? "*Dynamic, Explicit" : "*Static";
+}
 
 }  // namespace
 
@@ -626,9 +633,11 @@ void MainWindow::updateResultDisplay() {
     const auto array = componentCombo_->currentData().toByteArray();
     const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
     const auto title = (legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle).toUtf8();
-    const auto *step = currentModel_.primaryStep();
-    if (!step ||
-        !viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(step->type()))) {
+    const auto *result = selectedStep();
+    const auto &steps = currentModel_.steps;
+    const auto step = std::find_if(steps.begin(), steps.end(), [result](const auto &s) { return result && s.name == result->name; });
+    const auto type = step == steps.end() ? AnalysisType::Static : step->type();
+    if (!viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(type))) {
         viewport_->clearContour();
         viewResultsAction_->setChecked(false);
         appendLog(tr("无法显示结果数组 %1").arg(QString::fromLatin1(array)));
@@ -832,15 +841,18 @@ bool MainWindow::showResultStep() {
     playFramesButton_->setChecked(false);  // 取消播放按钮选中状态
 
     const auto frameCount = static_cast<int>(step->frames.size());  // 当前分析步的帧数
+    const bool modal = frameCount > 0 && step->frames.front().frequency.has_value();
+    const int initialFrame = modal ? 0 : frameCount - 1;
     {
         const QSignalBlocker sliderBlock(frameSlider_);  // 屏蔽滑块信号
         const QSignalBlocker numberBlock(frameNumber_);  // 屏蔽帧号输入框信号
         frameSlider_->setRange(0, std::max(0, frameCount - 1));  // 设置滑块范围
-        frameSlider_->setValue(frameSlider_->maximum());  // 将滑块移至最大值
+        frameSlider_->setValue(initialFrame);
         frameNumber_->setRange(1, std::max(1, frameCount));  // 设置帧号输入框范围
     }  // 信号屏蔽器局部生效
-    frameCountLabel_->setText(tr("/ %1 帧").arg(frameCount));  // 更新总帧数标签
-    frameControls_->setVisible(frameCount > 1);  // 2帧以上时显示帧滑块和输入框
+    frameCountLabel_->setText((modal ? tr("/ %1 阶") : tr("/ %1 帧")).arg(frameCount));
+    playFramesButton_->setVisible(!modal);
+    frameControls_->setVisible(modal || frameCount > 1);
 
     const auto previousGroup = fieldCombo_->currentData().toString();  // 取出结果量下拉框当前选择的数据
     const auto previousComponent = componentCombo_->currentData().toByteArray();  // 取出分量下拉框当前选择的数据
@@ -849,7 +861,7 @@ bool MainWindow::showResultStep() {
         componentCombo_->setCurrentIndex(-1);  // 清除分量下拉框选择
     }  // 信号屏蔽器局部生效
 
-    const bool success = showResultFrame(frameCount - 1);  // 载入最后一帧
+    const bool success = showResultFrame(initialFrame);
     updateResultGroups();  // 重建结果量和分量列表
     const int group = fieldCombo_->findData(previousGroup);  // 在新列表中查找旧标识
     if (group >= 0)
@@ -868,8 +880,10 @@ void MainWindow::updateResultGroups() {
     const auto *step = selectedStep();
     const QSignalBlocker block(fieldCombo_);
     fieldCombo_->clear();
-    if (step && step->fields.displacement)
-        fieldCombo_->addItem(tr("U · 位移"), QStringLiteral("U"));
+    if (step && step->fields.displacement) {
+        const bool modal = !step->frames.empty() && step->frames.front().frequency.has_value();
+        fieldCombo_->addItem(modal ? tr("U · 振型（质量归一化）") : tr("U · 位移"), QStringLiteral("U"));
+    }
     if (step && step->fields.stress)
         fieldCombo_->addItem(tr("S · 应力"), QStringLiteral("S"));
     if (step && step->fields.strain)
@@ -917,7 +931,10 @@ bool MainWindow::showResultFrame(int index) {
         return false;
     const QSignalBlocker block(frameNumber_);
     frameNumber_->setValue(index + 1);
-    frameTimeLabel_->setText(index < 0 ? QString{} : tr("步时间 t = %1").arg(frame.nodal.time, 0, 'g', 8));
+    if (frame.frequency)
+        frameTimeLabel_->setText(tr("第 %1 阶 · %2 Hz").arg(index + 1).arg(*frame.frequency, 0, 'g', 8));
+    else
+        frameTimeLabel_->setText(index < 0 ? QString{} : tr("步时间 t = %1").arg(frame.nodal.time, 0, 'g', 8));
     updateResultDisplay();
     return true;
 }
@@ -931,10 +948,14 @@ void MainWindow::onSolve() {
         return;
     }
     const auto type = step->type();
-    QString selectedMethod = type == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("分析步");
+    QString selectedMethod = type == AnalysisType::ExplicitDynamics ? tr("显式中心差分法") : tr("Lanczos 模态分析 · 质量归一化");
     auto constraintMethod = LinearStaticConstraintMethod::Reduction;
     auto matrixStorage = linalg::MatrixStorage::Sparse;
     auto sparseMethod = linalg::SparseSolverMethod::EigenCholesky;
+    if (type == AnalysisType::Frequency) {
+        sparseMethod = preferredDirectSolver(currentModel_);
+        selectedMethod += sparseMethod == linalg::SparseSolverMethod::Pardiso ? tr(" · MKL PARDISO") : tr(" · Eigen Cholesky");
+    }
     const bool nonlinearStatic = type == AnalysisType::Static && currentModel_.matDatabase.hasPlasticity();
     if (nonlinearStatic)
         selectedMethod = tr("增量非线性静力 · Newton · 约化法");
@@ -951,9 +972,14 @@ void MainWindow::onSolve() {
             methods->addItem(tr("乘大数法"), static_cast<int>(LinearStaticConstraintMethod::Penalty));
             form->addRow(tr("边界条件处理方法"), methods);
         }
-        enum class SolverChoice { EigenSparse, NativeSparse, Dense };
+        enum class SolverChoice { EigenSparse, Pardiso, NativeSparse, Dense };
         auto *solvers = new QComboBox(&methodDialog);
         solvers->addItem(tr("稀疏矩阵 · Eigen Cholesky"), static_cast<int>(SolverChoice::EigenSparse));
+        if (!nonlinearStatic && linalg::PardisoSolver::available()) {
+            solvers->addItem(tr("稀疏矩阵 · MKL PARDISO（并行）"), static_cast<int>(SolverChoice::Pardiso));
+            if (preferredDirectSolver(currentModel_) == linalg::SparseSolverMethod::Pardiso)
+                solvers->setCurrentIndex(solvers->findData(static_cast<int>(SolverChoice::Pardiso)));
+        }
         solvers->addItem(tr("稀疏矩阵 · 自编 PCG"), static_cast<int>(SolverChoice::NativeSparse));
         solvers->addItem(tr("稠密矩阵 · Cholesky"), static_cast<int>(SolverChoice::Dense));
         form->addRow(tr("矩阵求解器"), solvers);
@@ -977,7 +1003,12 @@ void MainWindow::onSolve() {
             matrixStorage = linalg::MatrixStorage::Dense;
         else if (solver == SolverChoice::NativeSparse)
             sparseMethod = linalg::SparseSolverMethod::NativePcg;
+        else if (solver == SolverChoice::Pardiso)
+            sparseMethod = linalg::SparseSolverMethod::Pardiso;
         selectedMethod += QStringLiteral(" · ") + solvers->currentText();
+        if (std::any_of(currentModel_.steps.begin(), currentModel_.steps.end(),
+                        [](const AnalysisStep &s) { return s.type() == AnalysisType::Frequency; }))
+            selectedMethod += tr(" + Lanczos 模态分析");
     }
 
     QString error;
@@ -994,35 +1025,53 @@ void MainWindow::onSolve() {
     solving_ = true;
     switchWorkspace(Workspace::Solve);
     updateActionStates();
+#ifndef NDEBUG
+    appendLog(tr("当前为 Debug 构建，大模型建议使用 Release 或 RelWithDebInfo。"));
+#endif
     appendLog(tr("正在求解(%1)...").arg(selectedMethod));
 
     // 实例化监视器
     auto *watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::resultReadyAt, this,
+            [this, watcher](int index) { appendLog(watcher->resultAt(index)); });
     // 登记回调,当watcher发出finished信号时,执行回调函数(lambda)
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
-        const auto error = watcher->result();  // 取出后台任务返回的字符串
         watcher->deleteLater();
         // 更新界面和日志
         solving_ = false;
         updateActionStates();
-        if (error.isEmpty())
-            appendLog(tr("分析步结果已保存到 %1").arg(resultFilePath_));
-        else
-            appendLog(error);
     });
 
     // QtConcurrent::run()创建后台任务,将lambda提交给线程池
     // setFuture()让监视器跟踪任务
     watcher->setFuture(QtConcurrent::run([model = currentModel_, outputPath = resultFilePath_, inputHash = inputFingerprint_,
-                                          constraintMethod, matrixStorage, sparseMethod]() -> QString {
+                                          constraintMethod, matrixStorage, sparseMethod](QPromise<QString> &progress) {
         try {
-            const auto steps = solveSteps(model, constraintMethod, matrixStorage, sparseMethod);
+            QElapsedTimer timer;
+            timer.start();
+            const auto steps = solveSteps(model, constraintMethod, matrixStorage, sparseMethod,
+                                          [&](const std::string &stepName, double seconds) {
+                                              progress.addResult(tr("%1 完成 · %2 秒").arg(QString::fromStdString(stepName))
+                                                                     .arg(seconds, 0, 'f', 2));
+                                          });
             QString error;
-            if (!StepResultIO::save(outputPath, model.mesh, steps, inputHash, error))
-                return error;
-            return {};
+            if (!StepResultIO::save(outputPath, model.mesh, steps, inputHash, error)) {
+                progress.addResult(error);
+                return;
+            }
+            QStringList messages;
+            for (const auto &result : steps) {
+                if (result.frames.empty() || !result.frames.front().frequency)
+                    continue;
+                QStringList values;
+                for (const auto &frame : result.frames)
+                    values << QString::number(*frame.frequency, 'g', 8);
+                messages << tr("%1 · 各阶固有频率 (Hz)  %2").arg(QString::fromStdString(result.name), values.join(", "));
+            }
+            messages << tr("分析步结果已保存到 %1 · 求解及保存共 %2 秒").arg(outputPath).arg(timer.elapsed() / 1000.0, 0, 'f', 2);
+            progress.addResult(messages.join('\n'));
         } catch (const std::exception &error) {
-            return QString::fromUtf8(error.what());
+            progress.addResult(QString::fromUtf8(error.what()));
         }
     }));
     // 等后台lambda返回后,watcher发出finished信号

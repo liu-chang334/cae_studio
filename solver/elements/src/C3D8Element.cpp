@@ -247,6 +247,21 @@ void C3D8Element::computeTrialResponse(const ElementState &state, linalg::Vector
     }
 }
 
+linalg::MatrixX C3D8Element::computeConsistentMass() const {
+    const auto coordinates = nodeCoordinates();
+    linalg::Matrix<8, 8> integrals{};
+    // C3D8R 的质量也采用完整的 2×2×2 积分，避免单点积分导致秩亏。
+    for (const auto &[r, s, t] : nodeSigns) {
+        const linalg::Vector<3> natural{r * gaussCoordinate, s * gaussCoordinate, t * gaussCoordinate};
+        const auto shape = computeShapeFunctions(natural);
+        const double detJ = linalg::determinant_3x3(computeJacobian(computeShapeGradientsReference(natural), coordinates));
+        for (std::size_t i = 0; i < shape.size(); ++i)
+            for (std::size_t j = 0; j < shape.size(); ++j)
+                integrals[i][j] += shape[i] * shape[j] * detJ;
+    }
+    return consistentMass(integrals, material_->density());
+}
+
 linalg::VectorX C3D8Element::computeLumpedMass() const {
     const auto density = material_->density();
     if (!density || !std::isfinite(*density) || *density <= 0.0)

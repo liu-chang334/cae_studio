@@ -78,18 +78,16 @@ void C3D10Element::initializeGeometry() {
     initializeNodalVolumes(coordinates);
 }
 
-void C3D10Element::initializeNodalVolumes(const linalg::Matrix<10, 3> &coordinates) {
+template <typename Accumulate>
+void C3D10Element::integrateMass(const linalg::Matrix<10, 3> &coordinates, Accumulate accumulate) {
     std::size_t point = 0;
     const auto integrate = [&](const linalg::Vector<4> &barycentric, double weight) {
         const auto jacobian = linalg::multiply(computeShapeGradientsReference(barycentric), coordinates);
         const double factor = checkedDeterminant(jacobian, "mass integration", ++point) * weight;
-        volume_ += factor;
-        const auto shape = computeShapeFunctions(barycentric);
-        for (std::size_t node = 0; node < shape.size(); ++node)
-            nodalVolumes_[node] += shape[node] * shape[node] * factor;
+        accumulate(computeShapeFunctions(barycentric), factor);
     };
 
-    // Keast 四面体 15 点积分，计算一致质量矩阵的对角项和单元体积。
+    // Keast 四面体 15 点积分，一致质量和集中质量共用积分规则。
     integrate({0.25, 0.25, 0.25, 0.25}, 0.030283678097089182);
     constexpr double third = 1.0 / 3.0;
     constexpr double eleventh = 1.0 / 11.0;
@@ -110,7 +108,24 @@ void C3D10Element::initializeNodalVolumes(const linalg::Matrix<10, 3> &coordinat
             integrate(barycentric, 0.010949141561386449);
         }
     }
+}
 
+linalg::MatrixX C3D10Element::computeConsistentMass() const {
+    linalg::Matrix<10, 10> integrals{};
+    integrateMass(nodeCoordinates(), [&](const auto &shape, double factor) {
+        for (std::size_t i = 0; i < shape.size(); ++i)
+            for (std::size_t j = 0; j < shape.size(); ++j)
+                integrals[i][j] += shape[i] * shape[j] * factor;
+    });
+    return consistentMass(integrals, material_->density());
+}
+
+void C3D10Element::initializeNodalVolumes(const linalg::Matrix<10, 3> &coordinates) {
+    integrateMass(coordinates, [&](const auto &shape, double factor) {
+        volume_ += factor;
+        for (std::size_t node = 0; node < shape.size(); ++node)
+            nodalVolumes_[node] += shape[node] * shape[node] * factor;
+    });
     // 按总质量缩放对角项，避免二次形函数按行求和产生负角点质量。
     const double diagonalSum = std::accumulate(nodalVolumes_.begin(), nodalVolumes_.end(), 0.0);
     if (!std::isfinite(volume_) || volume_ <= 0.0 || !std::isfinite(diagonalSum) || diagonalSum <= 0.0)

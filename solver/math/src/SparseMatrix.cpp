@@ -65,4 +65,13 @@ VectorX SparseCholesky::solve(const VectorX &rhs) const {
     return {solution.data(), solution.data() + solution.size()};
 }
 
+Eigen::MatrixXd SparseCholesky::solveBlock(const Eigen::MatrixXd &rhs) const {
+    if (rhs.rows() != factor_.rows() || !rhs.cols())
+        throw std::invalid_argument("Sparse Cholesky block dimensions do not match");
+    Eigen::MatrixXd solution = factor_.solve(rhs);
+    if (factor_.info() != Eigen::Success || !solution.allFinite())
+        throw std::domain_error("Sparse Cholesky solution contains a non-finite value");
+    return solution;
+}
+
 }  // namespace linalg

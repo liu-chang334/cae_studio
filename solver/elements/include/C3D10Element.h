@@ -17,6 +17,7 @@ public:
     /// @brief 计算 30×30 的单元弹性刚度矩阵
     linalg::MatrixX computeElasticStiffness() const override;
     linalg::VectorX computeLumpedMass() const override;
+    linalg::MatrixX computeConsistentMass() const override;
     void updateTrialState(const linalg::VectorX &elementDisplacements, double timeIncrement, ElementState &state,
                           bool strainOnly = false) const override;
     void computeTrialResponse(const ElementState &state, linalg::VectorX &internalForces, linalg::MatrixX &tangent) const override;
@@ -37,6 +38,8 @@ private:
     static linalg::Vector<10> computeShapeFunctions(const linalg::Vector<4> &barycentric);
     static linalg::Matrix<3, 10> computeShapeGradientsReference(const linalg::Vector<4> &barycentric);
     void initializeGeometry();
+    template <typename Accumulate>
+    static void integrateMass(const linalg::Matrix<10, 3> &coordinates, Accumulate accumulate);
     void initializeNodalVolumes(const linalg::Matrix<10, 3> &coordinates);
 
     std::array<IntegrationPointGeometryCache, 4> geometryCache_{};

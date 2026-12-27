@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 #include <vector>
@@ -51,6 +52,7 @@ public:
     ElementState createState() const { return ElementState(integrationPointCount_); }
 
     virtual linalg::MatrixX computeElasticStiffness() const = 0;
+    virtual linalg::MatrixX computeConsistentMass() const { throw std::invalid_argument("Element does not support consistent mass"); }
     virtual void computeTrialResponse(const ElementState &, linalg::VectorX &, linalg::MatrixX &) const {
         throw std::invalid_argument("Element does not support nonlinear response");
     }
@@ -61,6 +63,19 @@ public:
     virtual linalg::VectorX computeLumpedMass() const { throw std::invalid_argument("Element does not support lumped mass"); }
 
 protected:
+    // 三个平动方向具有相同的标量质量矩阵，方向之间无交叉项。
+    template <std::size_t N>
+    static linalg::MatrixX consistentMass(const linalg::Matrix<N, N> &integrals, std::optional<double> density) {
+        if (!density || !std::isfinite(*density) || *density <= 0.0)
+            throw std::invalid_argument("模态分析需要有限正密度 *DENSITY");
+        linalg::MatrixX mass(3 * N, 3 * N);
+        for (std::size_t i = 0; i < N; ++i)
+            for (std::size_t j = 0; j < N; ++j)
+                for (std::size_t axis = 0; axis < 3; ++axis)
+                    mass(3 * i + axis, 3 * j + axis) = *density * integrals[i][j];
+        return mass;
+    }
+
     /**
      * @brief 由派生类调用, 初始化公共数据
      * @param nodes 按单元连接顺序排列的节点

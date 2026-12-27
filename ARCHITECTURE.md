@@ -11,6 +11,7 @@
   - [4.1. 入口与分析步分派](#41-入口与分析步分派)
   - [4.2. 静力分析](#42-静力分析)
   - [4.3. 显式动力分析](#43-显式动力分析)
+  - [4.4. 线弹性模态分析](#44-线弹性模态分析)
 
 ## 1. 后台求解->结果持久化
 ### 1.1. 时序图
@@ -30,6 +31,10 @@ sequenceDiagram
     U->>UI: 求解<br/>调MainWindow::onSolve()
     UI-)W: 后台任务<br/>调QtConcurrent::run()
     W->>S: 调solveSteps(model, ...)
+    loop 每个分析步完成时
+        S-->>W: 步名与耗时
+        W--)UI: QPromise 发布日志
+    end
     S-->>W: 返回结果steps
     W->>IO: 调StepResultIO::save(outputPath,...)
     IO-->>W: 结果文件保存成功返回true
@@ -38,39 +43,17 @@ sequenceDiagram
 
 ### 1.2. 创建后台任务核心代码
 
-登记完成回调 → 提交后台任务 → 监视任务状态:
+[MainWindow::onSolve()](ui/src/MainWindow.cpp) 通过 `QPromise<QString>` 逐条发布日志，界面线程在收到 `resultReadyAt` 时显示对应消息。`finished` 只负责结束求解状态并恢复界面操作。
+
 ```cpp
-    // 实例化监视器
     auto *watcher = new QFutureWatcher<QString>(this);
-    // 登记回调,当watcher发出finished信号时,执行回调函数(lambda)
+    connect(watcher, &QFutureWatcher<QString>::resultReadyAt, this,
+            [this, watcher](int index) { appendLog(watcher->resultAt(index)); });
     connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher] {
-        const auto error = watcher->result();  // 取出后台任务返回的字符串
         watcher->deleteLater();
-        // 更新界面和日志
         solving_ = false;
         updateActionStates();
-        if (error.isEmpty())
-            appendLog(tr("分析步结果已保存到 %1").arg(resultFilePath_));
-        else
-            appendLog(error);
     });
-
-    // QtConcurrent::run()创建后台任务,将lambda提交给线程池
-    // setFuture()让监视器跟踪任务
-    watcher->setFuture(QtConcurrent::run([model = currentModel_, outputPath = resultFilePath_, inputHash = inputFingerprint_,
-                                          constraintMethod, matrixStorage, sparseMethod]() -> QString {
-        try {
-            const auto steps = solveSteps(model, constraintMethod, matrixStorage, sparseMethod);
-            QString error;
-            if (!StepResultIO::save(outputPath, model.mesh, steps, inputHash, error))
-                return error;
-            return {};
-        } catch (const std::exception &error) {
-            return QString::fromUtf8(error.what());
-        }
-    }));
-    // 等后台lambda返回后,watcher发出finished信号
-    // Qt在界面线程执行完成回调
 ```
 
 ## 2. 结果反序列化->显示云图
@@ -259,7 +242,7 @@ classDiagram
     MainWindow *-- "0..*" StepResult : resultSteps_ 分析步结果
     StepResult : string name 分析步名称
     StepResult *-- "1" ResultFields : fields 输出字段开关
-    StepResult *-- "0..*" FieldResultFrame : frames 按时间排列
+    StepResult *-- "0..*" FieldResultFrame : frames 按步时间或模态阶次排列
 
     ResultFields : bool displacement 位移
     ResultFields : bool reaction 反力
@@ -271,6 +254,7 @@ classDiagram
     ResultFields : +material() bool
 
     FieldResultFrame : 单帧结果
+    FieldResultFrame : optional~double~ frequency 固有频率
     FieldResultFrame *-- "1" DisplacementFrame : nodal 节点结果
     FieldResultFrame *-- "1" ElasticResultFrame : material 积分点结果
 
@@ -383,7 +367,7 @@ config:
 flowchart TB
     subgraph Steps["solveSteps()"]
         direction TB
-        Check("executableSteps(model)<br/>跳过模态步，检查分析步组合")
+        Check("executableSteps(model)<br/>检查分析步组合")
         Check -->|无效| Error("抛出 std::invalid_argument")
         Check -->|有效| Next{{"遍历可求解步"}}
         Next -->|遍历结束| Return(["返回 results"])
@@ -396,6 +380,8 @@ flowchart TB
         Dispatch -->|RawLinearSystem| Linear("LinearStaticSolver::solve()<br/>线弹性求解")
         Dispatch -->|NonlinearStaticProblem| Nonlinear("NonlinearStaticSolver::solve()<br/>Newton 增量迭代")
         Dispatch -->|ExplicitDynamicsProblem| Dynamic("ExplicitDynamicsSolver::solve()<br/>中心差分积分")
+        Dispatch -->|ModalProblem| Modal("solveModes()<br/>块 Lanczos 提取固有频率和振型")
+        Modal --> Collect
         Linear --> Single("result.frames.emplace_back()<br/>按需写入单帧")
         Nonlinear --> History("appendHistory()<br/>按帧合并节点与材料结果")
         Dynamic --> History
@@ -411,13 +397,13 @@ flowchart TB
     classDef failure fill:#ffeaeb,stroke:#d8757c,color:#902c3a
     class Check,Build,Update model
     class Next,First,Dispatch decision
-    class Linear,Nonlinear,Dynamic solver
+    class Linear,Nonlinear,Dynamic,Modal solver
     class Single,History,Collect,Return result
     class Error failure
     style Steps fill:#f7f9fc,stroke:#aabbd0,color:#203853
 ```
 
-`solveSteps()` 跳过模态步，要求至少一个可求解步。显式动力仅支持单个可求解步，静力扰动要求材料库无塑性。单步异常会附上步名并返回界面。
+`solveSteps()` 按输入顺序执行分析步。显式动力仅支持单独执行，静力扰动和模态分析要求材料库无塑性。单步异常会附上步名并返回界面。
 
 每次调用 `solveSteps()` 都创建独立的构建器和求解器，两者在分析步之间复用。
 
@@ -453,7 +439,7 @@ flowchart TB
     subgraph Steps["AnalysisProblemBuilder · 线弹性静力"]
         direction TB
         First{{"是否需要装配刚度？"}}
-        First -->|是| Build("buildLinearStaticSystem()<br/>装配刚度 K，按需投影耦合自由度")
+        First -->|是| Build("buildElasticSystem()<br/>装配或复用刚度 K，按需投影耦合自由度")
         First -->|否| Update("复用 K，更新载荷和指定位移")
 
         subgraph Solver["LinearStaticSolver::solve()"]
@@ -497,7 +483,7 @@ flowchart TB
     style Recovery fill:#f1faf6,stroke:#91c9b6,color:#105744
 ```
 
-稠密分支调用 `linalg::solveCholesky()`。稀疏分支用 Eigen Cholesky 或自编 PCG，刚度、约束自由度集合和求解选项一致时复用分解或预处理。反力取自原始方程。普通步记录步末时间，扰动步记录 `0`。[LinearStaticSolver.cpp](solver/analysis/src/LinearStaticSolver.cpp)
+稠密分支调用 `linalg::solveCholesky()`。线弹性稀疏分支用 Eigen Cholesky、MKL PARDISO 或自编 PCG，刚度、约束自由度集合和求解选项一致时复用分解或预处理。反力取自原始方程。普通步记录步末时间，扰动步记录 `0`。[LinearStaticSolver.cpp](solver/analysis/src/LinearStaticSolver.cpp)
 
 #### 4.2.2. 材料非线性静力
 
@@ -543,7 +529,17 @@ flowchart TD
     L --> M["appendHistory()<br/>汇入节点和材料结果帧"]
 ```
 
-- **模型** 显式动力要求线弹性实体、正密度和未约束自由度上的正集中质量。指定位移全程固定，运动耦合仅支持静力分析。
+- **模型** 显式动力要求线弹性实体、正密度和未约束自由度上的正集中质量。指定位移全程固定，显式动力暂不支持运动耦合。
 - **步长** 自动取稳定上限的 `0.9` 倍。指定或自动步长先截到分析时长，再做稳定性检查，末次积分截到步末。
 - **加速度** `updateAccelerations()` 用 `evaluateSmoothStep()` 更新时变载荷，调用 `assembleInternalForces()` 累加单元内力，逐自由度计算 `a = (外力 − 内力) / 集中质量`。
 - **输出** 启用输出时保留首末帧。指定 `FREQUENCY` 时按积分步数采样，否则按时间区间采样，默认 `120` 个区间。`recordFrame()` 调用 `recordMaterialState()` 按需计算应力和应变。[ExplicitDynamicsSolver.cpp](solver/analysis/src/ExplicitDynamicsSolver.cpp)
+
+### 4.4. 线弹性模态分析
+
+[ModalSolver.cpp](solver/analysis/src/ModalSolver.cpp) 对弹性刚度和一致质量使用相同的运动耦合投影，再消去约束自由度。质量积分采用 C3D4 解析积分、C3D8 和 C3D8R 的八点积分、C3D10 的 Keast 十五点积分。
+
+独立模态步使用 `K + σM` 的稀疏分解。配有相同约束的线弹性静力步时，稀疏约化直接法先尝试零移位并共用 `K` 的分解。如果刚度不正定，模态步仍可用移位分解，移位矩阵不会用于静力回代。
+
+块 Lanczos 迭代缓存 `MQ`，用质量内积做两遍重正交，每块执行一次多右端项回代。小规模投影特征问题由 Eigen 求解，返回前检查原方程残差。每阶满足 `Kφ = λMφ`、`φᵀMφ = 1`，频率为 `√λ / (2π)`。振型经耦合映射还原到全部物理节点。
+
+含模态帧的结果使用 v3 格式，步标志位 64 表示质量归一化振型。帧按阶次存放，帧首数值为非递减的频率，允许零频和重频。常规分析步仍使用严格递增的步时间。无模态帧时沿用 v1/v2 格式。
