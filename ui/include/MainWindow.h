@@ -5,6 +5,7 @@
 #include "vtkBuilder.h"
 
 #include <QByteArray>
+#include <QList>
 #include <QMainWindow>
 #include <QString>
 #include <vtkSmartPointer.h>
@@ -17,6 +18,7 @@ class QCheckBox;
 class QComboBox;
 class QDialog;
 class QDoubleSpinBox;
+class QFrame;
 class QLabel;
 class QPlainTextEdit;
 class QSlider;
@@ -57,6 +59,30 @@ private:
     void setupLogWidget();
     void appendLog(const QString &message);
     void setupCentral();
+    struct ContourSettings {
+        QString group;
+        QByteArray array;
+        QString title;
+        bool visible = false;
+        bool legend = true;
+    };
+    struct View {
+        int number;
+        QFrame *frame;
+        QLabel *caption;
+        QToolButton *close;
+        MeshViewport *mesh;
+        ContourSettings contour;
+    };
+    void addView();
+    void closeView(MeshViewport *mesh);
+    void activateView(int index);
+    void layoutViews();
+    void syncCameras();
+    void restoreResultControls();
+    ContourSettings currentContour() const;
+    void renderContour(View &view);
+    void applySection();
     void setupStepSelector();
     void setupResultPopup();
     void setupToolPalettes();
@@ -84,7 +110,9 @@ private:
 
     QPlainTextEdit *logWidget_ = nullptr;
     SoftLogPanel *logPanel_ = nullptr;
-    MeshViewport *viewport_ = nullptr;
+    QList<View> views_;
+    int activeView_ = 0;
+    QAction *linkViewsAction_ = nullptr;
     FloatingToolPalette *selectionPalette_ = nullptr;
     FloatingToolPalette *analysisPalette_ = nullptr;
     QWidget *stepPanel_ = nullptr;
@@ -92,6 +120,7 @@ private:
 
     /// @brief 结果界面对话框
     QDialog *resultDialog_ = nullptr;
+    QLabel *resultTitle_ = nullptr;
     /// @brief 分析步下拉框
     QComboBox *stepCombo_ = nullptr;
     /// @brief 结果量下拉框

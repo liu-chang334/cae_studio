@@ -69,6 +69,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setupStepSelector();
     setupResultPopup();
     setupToolPalettes();
+    addView();
     updateActionStates();
     setMinimumSize(680, 500);
     resize(1180, 800);
@@ -100,19 +101,8 @@ void MainWindow::appendLog(const QString &message) {
     logWidget_->appendPlainText(prefix + entry);
 }
 
-void MainWindow::setupCentral() {
-    viewport_ = new MeshViewport(this);
-    setCentralWidget(viewport_);
-    viewport_->installEventFilter(this);
-    logPanel_ = new SoftLogPanel(logWidget_, viewport_);
-
-    connect(viewport_, &MeshViewport::elementPicked, this, &MainWindow::showElementInfo);
-    connect(viewport_, &MeshViewport::nodePicked, this, &MainWindow::showNodeInfo);
-    connect(viewport_, &MeshViewport::selectionCleared, this, [this]() { appendLog(tr("已取消选择")); });
-}
-
 void MainWindow::setupStepSelector() {
-    stepPanel_ = new QFrame(viewport_);
+    stepPanel_ = new QFrame(centralWidget());
     stepPanel_->setObjectName(QStringLiteral("StepPanel"));
     stepPanel_->setStyleSheet(
         QStringLiteral("#StepPanel { background: #f5fafa; border: 1px solid #d8e6e9; border-radius: 11px; }"
@@ -190,15 +180,15 @@ void MainWindow::setupResultPopup() {
     layout->setSpacing(14);
 
     auto *heading = new QHBoxLayout();
-    auto *title = new PopupTitleBar(tr("结果云图"), card);
-    title->setStyleSheet(QStringLiteral("font-size: 13px; font-weight: 600; color: #3b606c;"));
+    resultTitle_ = new PopupTitleBar(tr("结果云图"), card);
+    resultTitle_->setStyleSheet(QStringLiteral("font-size: 13px; font-weight: 600; color: #3b606c;"));
     auto *close = new QToolButton(card);
     close->setIcon(loadUiIcon(QStringLiteral(":/icons/close.svg")));
     close->setIconSize(QSize(18, 18));
     close->setFixedSize(26, 26);
     close->setToolTip(tr("关闭设置 · Esc"));
     close->setAccessibleName(tr("关闭云图设置"));
-    heading->addWidget(title, 1);
+    heading->addWidget(resultTitle_, 1);
     heading->addWidget(close);
     layout->addLayout(heading);
     connect(close, &QToolButton::clicked, resultDialog_, &QDialog::hide);
@@ -272,7 +262,12 @@ void MainWindow::setupResultPopup() {
         if (!showResultStep())
             appendLog(tr("无法显示该分析步的结果"));
     });
-    connect(fieldCombo_, &QComboBox::currentIndexChanged, this, &MainWindow::updateResultComponents);
+    connect(fieldCombo_, &QComboBox::currentIndexChanged, this, [this] {
+        updateResultComponents();
+        updateResultDisplay();
+    });
+    for (auto *combo : {fieldCombo_, componentCombo_})
+        connect(combo, &QComboBox::activated, this, [this] { contourCheck_->setChecked(true); });
     connect(componentCombo_, &QComboBox::currentIndexChanged, this, &MainWindow::updateResultDisplay);
     connect(contourCheck_, &QCheckBox::toggled, this, &MainWindow::updateResultDisplay);
     connect(legendCheck_, &QCheckBox::toggled, this, &MainWindow::updateResultDisplay);
@@ -346,7 +341,7 @@ void MainWindow::setupToolPalettes() {
     auto *fitAction = new QAction(tr("适应窗口"), this);
     fitAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
     addAction(fitAction);
-    connect(fitAction, &QAction::triggered, viewport_, &MeshViewport::resetCamera);
+    connect(fitAction, &QAction::triggered, this, [this] { views_[activeView_].mesh->resetCamera(); });
 
     pickElementAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/select-element.svg")), tr("选取单元"), this);
     pickNodeAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/select-node.svg")), tr("选取节点"), this);
@@ -362,12 +357,14 @@ void MainWindow::setupToolPalettes() {
     connect(pickElementAction_, &QAction::triggered, this, [this]() {
         if (workspace_ != Workspace::Postprocess)
             switchWorkspace(Workspace::Preprocess);
-        viewport_->setNodePickingEnabled(false);
+        for (const auto &view : views_)
+            view.mesh->setNodePickingEnabled(false);
     });
     connect(pickNodeAction_, &QAction::triggered, this, [this]() {
         if (workspace_ != Workspace::Postprocess)
             switchWorkspace(Workspace::Preprocess);
-        viewport_->setNodePickingEnabled(true);
+        for (const auto &view : views_)
+            view.mesh->setNodePickingEnabled(true);
     });
 
     showLoadsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-loads.svg")), tr("显示集中荷载"), this);
@@ -380,13 +377,18 @@ void MainWindow::setupToolPalettes() {
                                          "左侧从上到下为转动 R1、R2、R3\n"
                                          "灰蓝细线连接运动耦合的参考点和端面节点"));
     showBoundariesAction_->setCheckable(true);
-    connect(showBoundariesAction_, &QAction::toggled, this,
-            [this](bool visible) { viewport_->setConditionVisibility(loadDisplayMode_, visible); });
+    connect(showBoundariesAction_, &QAction::toggled, this, [this](bool visible) {
+        for (const auto &view : views_)
+            view.mesh->setConditionVisibility(loadDisplayMode_, visible);
+    });
     edgeWaveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/mesh-wave.svg")), tr("网格波浪效果"), this);
     edgeWaveAction_->setToolTip(tr("开关网格边线的波浪效果"));
     edgeWaveAction_->setCheckable(true);
     edgeWaveAction_->setChecked(false);
-    connect(edgeWaveAction_, &QAction::toggled, viewport_, &MeshViewport::setEdgeWaveEnabled);
+    connect(edgeWaveAction_, &QAction::toggled, this, [this](bool enabled) {
+        for (const auto &view : views_)
+            view.mesh->setEdgeWaveEnabled(enabled);
+    });
 
     sectionAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/section.svg")), tr("剖切视图"), this);
     sectionAction_->setCheckable(true);
@@ -398,24 +400,21 @@ void MainWindow::setupToolPalettes() {
         if (!enabled) {
             if (sectionDialog_)
                 sectionDialog_->hide();
-            viewport_->setSectionPlane(std::nullopt);
+            applySection();
             return;
         }
         if (!sectionDialog_) {
             sectionDialog_ = new SectionDialog(currentModel_.mesh, this);
-            connect(sectionDialog_, &SectionDialog::faceRequested, viewport_, &MeshViewport::faceSection);
-            connect(sectionDialog_, &SectionDialog::planeChanged, this, [this] {
-                viewport_->setSectionPlane(sectionDialog_->plane());
-            });
+            connect(sectionDialog_, &SectionDialog::faceRequested, this, [this] { views_[activeView_].mesh->faceSection(); });
+            connect(sectionDialog_, &SectionDialog::planeChanged, this, &MainWindow::applySection);
             connect(sectionDialog_, &QDialog::finished, this, [this] { sectionAction_->setChecked(false); });
             sectionDialog_->adjustSize();
             const auto area = screen()->availableGeometry();
-            const auto anchor = viewport_->mapToGlobal(QPoint(viewport_->width() - sectionDialog_->width() - 18,
-                                                              std::max(110, viewport_->height() / 3)));
+            const auto anchor = mapToGlobal(QPoint(width() - sectionDialog_->width() - 18, std::max(110, height() / 3)));
             sectionDialog_->move(std::clamp(anchor.x(), area.left(), std::max(area.left(), area.right() - sectionDialog_->width())),
                                  std::clamp(anchor.y(), area.top() + 32, std::max(area.top() + 32, area.bottom() - 260)));
         }
-        viewport_->setSectionPlane(sectionDialog_->plane());
+        applySection();
         sectionDialog_->show();
         sectionDialog_->raise();
     });
@@ -441,7 +440,15 @@ void MainWindow::setupToolPalettes() {
     addAction(viewResultsAction_);
     connect(viewResultsAction_, &QAction::triggered, this, &MainWindow::showResultOptions);
 
-    selectionPalette_ = new FloatingToolPalette(tr("工作目录与前处理"), viewport_);
+    auto *addViewAction = new QAction(loadUiIcon(QStringLiteral(":/icons/add-view.svg")), tr("新增视图"), this);
+    addViewAction->setToolTip(tr("新增视图 · 复制当前视图并自动排列"));
+    connect(addViewAction, &QAction::triggered, this, &MainWindow::addView);
+    linkViewsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/link-views.svg")), tr("视角联动"), this);
+    linkViewsAction_->setCheckable(true);
+    linkViewsAction_->setToolTip(tr("视角联动 · 同步旋转、平移和缩放，保留各视图的云图分量"));
+    connect(linkViewsAction_, &QAction::toggled, this, &MainWindow::syncCameras);
+
+    selectionPalette_ = new FloatingToolPalette(tr("工作目录与前处理"), centralWidget());
     selectionPalette_->addActionButton(openAction_);
     selectionPalette_->addActionButton(pickElementAction_);
     selectionPalette_->addActionButton(pickNodeAction_);
@@ -450,17 +457,26 @@ void MainWindow::setupToolPalettes() {
     selectionPalette_->addActionButton(sectionAction_);
     selectionPalette_->addActionButton(edgeWaveAction_);
     selectionPalette_->move(24, 72);
-    analysisPalette_ = new FloatingToolPalette(tr("求解与后处理"), viewport_);
+    analysisPalette_ = new FloatingToolPalette(tr("视图、求解与后处理"), centralWidget());
+    analysisPalette_->addActionButton(addViewAction);
+    analysisPalette_->addActionButton(linkViewsAction_);
     analysisPalette_->addActionButton(stepsAction_);
     analysisPalette_->addActionButton(solveAction_);
     analysisPalette_->addActionButton(viewResultsAction_);
     analysisPalette_->move(70, 72);
-    layoutOverlays();
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
-    if (watched == viewport_ && event->type() == QEvent::Resize)
+    if (watched == centralWidget() && event->type() == QEvent::Resize)
         layoutOverlays();
+    if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Wheel) {
+        for (int i = 0; i < views_.size(); ++i) {
+            if (i != activeView_ && (watched == views_[i].mesh || watched == views_[i].frame)) {
+                activateView(i);
+                break;
+            }
+        }
+    }
     if (playFramesButton_ &&
         ((watched == resultDialog_ && event->type() == QEvent::Hide) ||
          ((watched == frameNumber_ || watched == deformationScale_) && event->type() == QEvent::FocusIn)))
@@ -470,15 +486,14 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
 
 void MainWindow::layoutOverlays() {
     if (logPanel_) {
-        const int viewportHeight = viewport_->height();
-        const int height = std::min(156, viewportHeight / 3);
-        logPanel_->setGeometry(0, viewportHeight - height, viewport_->width(), height);
-        if (viewportHeight > 0)
-            viewport_->setLegendBottomInset(static_cast<double>(height) / viewportHeight);
+        const int viewportHeight = centralWidget()->height();
+        const int height = views_.size() > 1 ? std::min(112, viewportHeight / 5) : std::min(156, viewportHeight / 3);
+        logPanel_->setGeometry(0, viewportHeight - height, centralWidget()->width(), height);
+        layoutViews();
         logPanel_->raise();
     }
     // 等视口获得实际尺寸后再定位，避免构造期间把两个工具条挤在同一处。
-    if (viewport_->width() < 300 || viewport_->height() < 300)
+    if (centralWidget()->width() < 300 || centralWidget()->height() < 300)
         return;
     if (!palettesPlaced_ && selectionPalette_ && analysisPalette_) {
         selectionPalette_->move(24, 72);
@@ -492,7 +507,7 @@ void MainWindow::layoutOverlays() {
         }
     }
     if (stepPanel_) {
-        stepPanel_->move(viewport_->width() - stepPanel_->width() - 18, 12);
+        stepPanel_->move(centralWidget()->width() - stepPanel_->width() - 18, 12);
         stepPanel_->raise();
     }
 }
@@ -506,7 +521,8 @@ void MainWindow::refreshConditionSymbols() {
             activeConditions_ = vtkBuilder::buildConditionSymbols(currentModel_, &steps[index]);
     }
     modelStepCombo_->setToolTip(modelStepCombo_->currentText());
-    viewport_->setConditionSymbols(activeConditions_, loadDisplayMode_, showBoundariesAction_->isChecked());
+    for (const auto &view : views_)
+        view.mesh->setConditionSymbols(activeConditions_, loadDisplayMode_, showBoundariesAction_->isChecked());
 }
 
 void MainWindow::cycleLoadDisplay() {
@@ -528,7 +544,8 @@ void MainWindow::cycleLoadDisplay() {
     const auto icon = loadDisplayMode_ == LoadDisplayMode::Values ? QStringLiteral(":/icons/show-load-values.svg")
                                                                   : QStringLiteral(":/icons/show-loads.svg");
     showLoadsAction_->setIcon(loadUiIcon(icon));
-    viewport_->setConditionVisibility(loadDisplayMode_, showBoundariesAction_->isChecked());
+    for (const auto &view : views_)
+        view.mesh->setConditionVisibility(loadDisplayMode_, showBoundariesAction_->isChecked());
 }
 
 void MainWindow::syncModelStepToResult() {
@@ -657,27 +674,31 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
 bool MainWindow::switchWorkspace(Workspace workspace) {
     const bool changed = workspace_ != workspace;
     if (workspace == Workspace::Postprocess) {
-        if (meshOnlyPreview_ || solving_ || !loadSavedResults())  // 加载已保存的结果
+        if (meshOnlyPreview_ || solving_ || (changed && !loadSavedResults()))
             return false;
     } else {
         playFramesButton_->setChecked(false);
         frameControls_->hide();
         resultDialog_->hide();
-        if (workspace_ == Workspace::Postprocess && modelGrid_)
-            viewport_->setMesh(modelGrid_, false, false);
+        if (workspace_ == Workspace::Postprocess && modelGrid_) {
+            for (auto &view : views_) {
+                view.mesh->setMesh(modelGrid_, false, false);
+                view.caption->setText(tr("视图 %1").arg(view.number));
+            }
+        }
         resultGrid_ = nullptr;
         resultSteps_.clear();
         legacyFrames_.clear();
         displacementFingerprint_.clear();
     }
     workspace_ = workspace;
+    if (changed)
+        layoutViews();
     if (workspace_ == Workspace::Postprocess)
         syncModelStepToResult();
     updateActionStates();
     if (workspace_ == Workspace::Postprocess)
         updateDeformation();
-    else
-        updateResultDisplay();
     if (changed || workspace_ == Workspace::Postprocess)
         refreshConditionSymbols();
     return true;
@@ -704,12 +725,12 @@ void MainWindow::updateActionStates() {
 }
 
 void MainWindow::showResultOptions() {
-    if (!switchWorkspace(Workspace::Postprocess)) {  // 切换到后处理工作区
+    if (workspace_ != Workspace::Postprocess && !switchWorkspace(Workspace::Postprocess)) {
         updateActionStates();  // 根据当前状态重新计算界面操作的可用性
         return;  // 切换失败, 不显示结果界面
     }
-    contourCheck_->setChecked(true);  // 勾选显示云图复选框
-    updateResultDisplay();  // 更新结果显示
+    contourCheck_->setChecked(true);
+    viewResultsAction_->setChecked(componentCombo_->currentIndex() >= 0);
     resultDialog_->adjustSize();  // 自动调整结果对话框大小
     // 计算结果对话框的合适位置
     QPoint anchor = analysisPalette_->mapToGlobal(QPoint(analysisPalette_->width() + 14, 0));
@@ -727,26 +748,56 @@ void MainWindow::showResultOptions() {
     resultDialog_->activateWindow();  // 设为当前活动窗口
 }
 
+MainWindow::ContourSettings MainWindow::currentContour() const {
+    const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
+    return {fieldCombo_->currentData().toString(), componentCombo_->currentData().toByteArray(),
+            legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle,
+            contourCheck_->isChecked(), legendCheck_->isChecked()};
+}
+
+void MainWindow::restoreResultControls() {
+    const auto &settings = views_[activeView_].contour;
+    const QSignalBlocker fieldBlock(fieldCombo_), componentBlock(componentCombo_);
+    const QSignalBlocker contourBlock(contourCheck_), legendBlock(legendCheck_);
+    fieldCombo_->setCurrentIndex(fieldCombo_->findData(settings.group));
+    updateResultComponents();
+    componentCombo_->setCurrentIndex(componentCombo_->findData(settings.array));
+    contourCheck_->setChecked(settings.visible);
+    legendCheck_->setChecked(settings.legend);
+    const bool visible = settings.visible && componentCombo_->currentIndex() >= 0;
+    legendCheck_->setEnabled(visible);
+    viewResultsAction_->setChecked(visible);
+}
+
 void MainWindow::updateResultDisplay() {
-    const bool hasComponent = componentCombo_->currentIndex() >= 0;
-    const bool showContour = workspace_ == Workspace::Postprocess && resultGrid_ && hasComponent && contourCheck_->isChecked();
-    legendCheck_->setEnabled(hasComponent && contourCheck_->isChecked());
-    viewResultsAction_->setChecked(showContour);
-    if (!showContour) {
-        viewport_->clearContour();
+    auto &view = views_[activeView_];
+    view.contour = currentContour();
+    legendCheck_->setEnabled(view.contour.visible && !view.contour.array.isEmpty());
+    renderContour(view);
+}
+
+void MainWindow::renderContour(View &view) {
+    const auto &settings = view.contour;
+    const auto name = tr("视图 %1").arg(view.number);
+    view.caption->setText(name);
+    const bool visible = settings.visible && fieldCombo_->findData(settings.group) >= 0;
+    if (&view == &views_[activeView_])
+        viewResultsAction_->setChecked(visible);
+    if (!visible) {
+        view.mesh->clearContour();
         return;
     }
-    const auto array = componentCombo_->currentData().toByteArray();
-    const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
-    const auto title = (legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle).toUtf8();
     const auto *result = selectedStep();
     const auto &steps = currentModel_.steps;
     const auto step = std::find_if(steps.begin(), steps.end(), [result](const auto &s) { return result && s.name == result->name; });
     const auto type = step == steps.end() ? AnalysisType::Static : step->type();
-    if (!viewport_->setContour(array.constData(), title.constData(), legendCheck_->isChecked(), analysisKeyword(type))) {
-        viewport_->clearContour();
-        viewResultsAction_->setChecked(false);
-        appendLog(tr("无法显示结果数组 %1").arg(QString::fromLatin1(array)));
+    if (view.mesh->setContour(settings.array.constData(), settings.title.toUtf8().constData(), settings.legend, analysisKeyword(type))) {
+        view.caption->setText(name + QStringLiteral("   ·   ") + settings.title);
+    } else {
+        view.mesh->clearContour();
+        if (&view == &views_[activeView_])
+            viewResultsAction_->setChecked(false);
+        appendLog(tr("%1 无法显示结果数组 %2").arg(name, QString::fromLatin1(settings.array)));
     }
 }
 
@@ -847,7 +898,10 @@ void MainWindow::onOpenFile() {
         }  // 局部作用域, 打开新模型时临时屏蔽控件信号, 重置控件后自动恢复
         const auto existingResult = QFileInfo(resultFilePath_).isFile() ? resultFilePath_ : legacyResultPath_;
         switchWorkspace(Workspace::Preprocess);
-        viewport_->setMesh(modelGrid_, true, true);
+        for (auto &view : views_) {
+            view.contour = {};
+            view.mesh->setMesh(modelGrid_, true, true);
+        }
         {
             const QSignalBlocker block(modelStepCombo_);
             modelStepCombo_->clear();
@@ -935,7 +989,8 @@ bool MainWindow::loadSavedResults() {
         QMessageBox::warning(this, tr("结果读取失败"), tr("结果帧与网格尺寸不一致。"));
         return false;
     }
-    viewport_->setMesh(resultGrid_, false, false);
+    for (const auto &view : views_)
+        view.mesh->setMesh(resultGrid_, false, false);
     appendLog(tr("已读取 %1 个分析步的结果").arg(resultSteps_.size()));
     return true;
 }
@@ -972,21 +1027,8 @@ bool MainWindow::showResultStep() {
     playFramesButton_->setVisible(!modal);
     frameControls_->setVisible(modal || frameCount > 1);
 
-    const auto previousGroup = fieldCombo_->currentData().toString();  // 取出结果量下拉框当前选择的数据
-    const auto previousComponent = componentCombo_->currentData().toByteArray();  // 取出分量下拉框当前选择的数据
-    {
-        const QSignalBlocker block(componentCombo_);  // 屏蔽分量下拉框信号
-        componentCombo_->setCurrentIndex(-1);  // 清除分量下拉框选择
-    }  // 信号屏蔽器局部生效
-
+    updateResultGroups();
     const bool success = showResultFrame(initialFrame);
-    updateResultGroups();  // 重建结果量和分量列表
-    const int group = fieldCombo_->findData(previousGroup);  // 在新列表中查找旧标识
-    if (group >= 0)
-        fieldCombo_->setCurrentIndex(group);  // 恢复至旧结果量
-    const int component = componentCombo_->findData(previousComponent);
-    if (component >= 0)
-        componentCombo_->setCurrentIndex(component);  // 恢复至旧分量
     if (success && workspace_ == Workspace::Postprocess) {
         syncModelStepToResult();  // 同步结果分析步下拉框,确保与模型分析步一致
         refreshConditionSymbols();  // 刷新荷载和边界条件符号, 更新视口
@@ -1011,6 +1053,17 @@ void MainWindow::updateResultGroups() {
     fieldCombo_->setEnabled(fieldCombo_->count() > 0);
     fieldCombo_->setCurrentIndex(fieldCombo_->count() > 0 ? 0 : -1);
     updateResultComponents();
+    // 仅当新分析步缺少原结果量时，回退到该步的首个可用分量。
+    const auto first = currentContour();
+    for (auto &view : views_) {
+        auto &settings = view.contour;
+        if (fieldCombo_->count() && fieldCombo_->findData(settings.group) < 0) {
+            settings.group = first.group;
+            settings.array = first.array;
+            settings.title = first.title;
+        }
+    }
+    restoreResultControls();
 }
 
 void MainWindow::updateResultComponents() {
@@ -1032,7 +1085,6 @@ void MainWindow::updateResultComponents() {
     }
     componentCombo_->setEnabled(componentCombo_->count() > 0);
     componentCombo_->setCurrentIndex(componentCombo_->count() > 0 ? 0 : -1);
-    updateResultDisplay();
 }
 
 bool MainWindow::showResultFrame(int index) {
@@ -1076,17 +1128,20 @@ void MainWindow::updateDeformation() {
         const QSignalBlocker block(deformationScale_);
         deformationScale_->setValue(std::max(1e-8, *automaticScale_));
     }
-    if (!viewport_->setDeformation(enabled ? deformationScale_->value() : 0.0)) {
+    const double scale = enabled ? deformationScale_->value() : 0.0;
+    if (!std::all_of(views_.cbegin(), views_.cend(), [scale](const View &view) { return view.mesh->setDeformation(scale); })) {
         const QSignalBlocker block(deformationCheck_);
         deformationCheck_->setChecked(false);
         enabled = false;
-        viewport_->setDeformation(0.0);
+        for (const auto &view : views_)
+            view.mesh->setDeformation(0.0);
         appendLog(tr("变形坐标无效，已恢复原始几何。请减小放大系数。"));
     }
     autoScaleCheck_->setEnabled(enabled);
     deformationScale_->setEnabled(enabled);
     unitScaleButton_->setEnabled(enabled);
-    updateResultDisplay();
+    for (auto &view : views_)
+        renderContour(view);
 }
 
 void MainWindow::onSolve() {

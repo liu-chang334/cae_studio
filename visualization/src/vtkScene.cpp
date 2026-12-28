@@ -811,8 +811,6 @@ void vtkScene::setLegendBottomInset(double inset) {
 }
 
 void vtkScene::updateLegendPosition() {
-    constexpr double defaultLeft = 0.87;
-    constexpr double width = 0.10;
     constexpr double rightPadding = 0.03;
     constexpr double top = 0.75;
     constexpr double defaultBottom = 0.20;
@@ -820,8 +818,17 @@ void vtkScene::updateLegendPosition() {
     constexpr double footerGap = 0.012;
     const bool showFooter = legendFooter_->GetVisibility();
     const double bottom = showFooter ? std::max(defaultBottom, legendBottomInset_ + footerSpace) : defaultBottom;
-    double center = defaultLeft + width * 0.5;
     const int viewportWidth = renderer_->GetSize()[0];
+    const int viewportHeight = renderer_->GetSize()[1];
+    // 数字使用固定字号，窄视口中按像素预留色标宽度，避免科学计数法的指数被截断。
+    const bool compact = viewportWidth < 850 || viewportHeight < 480;
+    const int fontSize = compact ? 13 : 16;
+    scalarBar_->GetTitleTextProperty()->SetFontSize(fontSize);
+    scalarBar_->GetLabelTextProperty()->SetFontSize(fontSize);
+    legendFooter_->GetTextProperty()->SetFontSize(fontSize);
+    scalarBar_->SetNumberOfLabels(std::clamp(int((top - bottom) * viewportHeight / (fontSize + 6)), 2, 12));
+    const double width = std::clamp((compact ? 94.0 : 114.0) / std::max(1, viewportWidth), 0.10, 0.48);
+    double center = 1.0 - rightPadding - width * 0.5;
     if (showFooter && viewportWidth > 0) {
         double textSize[2];
         legendFooter_->GetSize(renderer_, textSize);

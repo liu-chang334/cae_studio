@@ -11,6 +11,8 @@
     <file alias="solve.svg">icons/solve.svg</file>
     <file alias="analysis-steps.svg">icons/analysis-steps.svg</file>
     <file alias="contour.svg">icons/contour.svg</file>
+    <file alias="add-view.svg">icons/add-view.svg</file>
+    <file alias="link-views.svg">icons/link-views.svg</file>
     <file alias="close.svg">icons/close.svg</file>
   </qresource>
 </RCC>

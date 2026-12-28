@@ -62,6 +62,7 @@ add_executable(CAEStudio WIN32
   main.cpp
 
   ui/src/MainWindow.cpp
+  ui/src/MainWindowViews.cpp
   ui/src/StepManagerDialog.cpp
   ui/src/SectionDialog.cpp
   ui/src/SolveSettingsDialog.cpp

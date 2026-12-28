@@ -5,18 +5,26 @@
 
 #include <QApplication>
 #include <QMouseEvent>
+#include <QTimer>
 #include <QVariantAnimation.h>
 
 #include <vtkAxesActor.h>
+#include <vtkCamera.h>
 #include <vtkCaptionActor2D.h>
+#include <vtkCommand.h>
 #include <vtkGenericOpenGLRenderWindow.h>
 #include <vtkOrientationMarkerWidget.h>
+#include <vtkPointData.h>
+#include <vtkRenderer.h>
 #include <vtkTextProperty.h>
+#include <vtkUnstructuredGrid.h>
 
 MeshViewport::MeshViewport(QWidget *parent) : QVTKOpenGLNativeWidget(parent), scene_(new vtkScene()) {
     auto window = vtkSmartPointer<vtkGenericOpenGLRenderWindow>::New();
     setRenderWindow(window);
     window->AddRenderer(scene_->renderer());
+    cameraObserver_ =
+        scene_->renderer()->GetActiveCamera()->AddObserver(vtkCommand::ModifiedEvent, this, &MeshViewport::queueCameraChange);
     // 添加坐标轴
     auto axes = vtkSmartPointer<vtkAxesActor>::New();
     // 获取三个轴标签的文字属性
@@ -58,6 +66,7 @@ MeshViewport::MeshViewport(QWidget *parent) : QVTKOpenGLNativeWidget(parent), sc
 }
 
 MeshViewport::~MeshViewport() {
+    scene_->renderer()->GetActiveCamera()->RemoveObserver(cameraObserver_);
     edgeAnimation_->stop();
     importAnimation_->stop();
     orientationWidget_->SetEnabled(0);
@@ -73,7 +82,13 @@ void MeshViewport::setMesh(vtkUnstructuredGrid *grid, bool animateImport, bool r
     edgeAnimation_->stop();
     importAnimation_->stop();
 
-    scene_->setMesh(grid, resetView);
+    // 几何变形会替换点集。各视口独立持有网格容器，共享拓扑和原始数据数组。
+    sourceGrid_ = grid;
+    displayGrid_ = vtkSmartPointer<vtkUnstructuredGrid>::New();
+    displayGrid_->ShallowCopy(grid);
+    scene_->setMesh(displayGrid_, resetView);
+    if (resetView)
+        adjustCamera(std::min(1.0, double(width()) / std::max(1, height())));
     if (section_)
         scene_->setSectionPlane(section_);
 
@@ -85,10 +100,37 @@ void MeshViewport::setMesh(vtkUnstructuredGrid *grid, bool animateImport, bool r
 }
 
 // 与随后更新的云图共用一次渲染。
-bool MeshViewport::setDeformation(double scale) { return scene_->setDeformation(scale); }
+bool MeshViewport::setDeformation(double scale) {
+    if (!displayGrid_)
+        return false;
+    // 切换分析步或帧时，结果数组可能被替换或移除。
+    displayGrid_->GetPointData()->ShallowCopy(sourceGrid_->GetPointData());
+    return scene_->setDeformation(scale);
+}
+
+void MeshViewport::queueCameraChange() {
+    // VTK 在一次旋转中会多次修改相机。等交互完成本次更新后再渲染其他窗口。
+    if (copyingCamera_ || cameraChangePending_)
+        return;
+    cameraChangePending_ = true;
+    QTimer::singleShot(0, this, [this] {
+        cameraChangePending_ = false;
+        emit cameraChanged();
+    });
+}
+
+void MeshViewport::copyCameraFrom(MeshViewport *source) {
+    copyingCamera_ = true;
+    auto *renderer = scene_->renderer();
+    renderer->GetActiveCamera()->DeepCopy(source->scene_->renderer()->GetActiveCamera());
+    renderer->ResetCameraClippingRange();
+    copyingCamera_ = false;
+    renderWindow()->Render();
+}
 
 void MeshViewport::faceSection() {
     scene_->faceSection();
+    adjustCamera(std::min(1.0, double(width()) / std::max(1, height())));
     renderWindow()->Render();
 }
 
@@ -120,7 +162,36 @@ void MeshViewport::setConditionVisibility(LoadDisplayMode loadMode, bool showBou
     renderWindow()->Render();
 }
 
-void MeshViewport::setLegendBottomInset(double inset) { scene_->setLegendBottomInset(inset); }
+void MeshViewport::layoutScene(const QRect &area, bool reserveLegend, double bottomInset) {
+    const double w = std::max(1, area.width());
+    const double h = std::max(1, area.height());
+    const double inset = reserveLegend ? std::min(0.36, 110.0 / w) : 0.0;
+    const bool changed = area.size() != size() || inset != horizontalInset_;
+    setGeometry(area);
+    scene_->setLegendBottomInset(bottomInset);
+    if (!changed)
+        return;
+
+    // 保留用户的旋转、平移和相对缩放。在分屏后按较短边取景，给右侧色标留出空间。
+    const double previousFit = fit_;
+    horizontalInset_ = inset;
+    fit_ = std::min(1.0, w * (1.0 - inset) / h);
+    if (displayGrid_) {
+        adjustCamera(previousFit);
+        renderWindow()->Render();
+    }
+}
+
+void MeshViewport::adjustCamera(double previousFit) {
+    auto *renderer = scene_->renderer();
+    auto *camera = renderer->GetActiveCamera();
+    camera->SetWindowCenter(horizontalInset_, 0.0);
+    if (previousFit != fit_) {
+        camera->Dolly(fit_ / previousFit);
+        camera->SetParallelScale(camera->GetParallelScale() * previousFit / fit_);
+        renderer->ResetCameraClippingRange();
+    }
+}
 
 void MeshViewport::clearContour() {
     importAnimation_->stop();
@@ -151,11 +222,14 @@ void MeshViewport::clear() {
     edgeAnimation_->stop();  // 停止边线传播动画
     importAnimation_->stop();  // 停止导入动画
     scene_->clear();  // 清除场景
+    displayGrid_ = nullptr;
+    sourceGrid_ = nullptr;
     renderWindow()->Render();  // 刷新场景
 }
 
 void MeshViewport::resetCamera() {
     scene_->resetCamera();  // 重置相机
+    adjustCamera(std::min(1.0, double(width()) / std::max(1, height())));
     renderWindow()->Render();  // 刷新场景
 }
 

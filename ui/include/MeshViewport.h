@@ -40,7 +40,7 @@ public:
     void setEdgeWaveEnabled(bool enabled);
 
     bool setContour(const char *arrayName, const char *title, bool showLegend = true, const char *legendFooter = nullptr);
-    void setLegendBottomInset(double inset);
+    void layoutScene(const QRect &area, bool reserveLegend, double bottomInset = 0.0);
 
     void clearContour();
 
@@ -53,10 +53,12 @@ public:
      * @brief 重置相机, 刷新视图
      */
     void resetCamera();
+    void copyCameraFrom(MeshViewport *source);
 
     void setNodePickingEnabled(bool enabled);
 
 signals:
+    void cameraChanged();
     /**
      * @brief 选中一个单元
      * @param elementId 原始单元编号
@@ -75,6 +77,15 @@ signals:
     void selectionCleared();
 
 private:
+    void adjustCamera(double previousFit);
+    double fit_ = 1.0;
+    double horizontalInset_ = 0.0;
+    void queueCameraChange();
+    unsigned long cameraObserver_ = 0;
+    bool copyingCamera_ = false;
+    bool cameraChangePending_ = false;
+    vtkSmartPointer<vtkUnstructuredGrid> sourceGrid_;
+    vtkSmartPointer<vtkUnstructuredGrid> displayGrid_;
     /**
      * @brief 更新导入进度
      * @param value 导入进度值
