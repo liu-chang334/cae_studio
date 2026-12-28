@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ConditionSymbols.h"
+#include "SectionPlane.h"
 
 #include <array>
 #include <optional>
@@ -12,6 +13,7 @@ class vtkRenderer;
 class vtkUnstructuredGrid;
 class vtkPolyData;
 class vtkPoints;
+class vtkPlane;
 class vtkScalarBarActor;
 class vtkTextActor;
 
@@ -31,6 +33,8 @@ public:
     vtkRenderer *renderer() const;
 
     void setMesh(vtkUnstructuredGrid *grid, bool resetView = true);
+    bool setSectionPlane(const std::optional<SectionPlane> &section);
+    void faceSection();
     /// 根据当前帧的三分量 U 更新显示坐标，系数为零时恢复原始坐标。
     bool setDeformation(double scale);
     void setConditionSymbols(const ConditionSymbols &symbols);
@@ -101,6 +105,8 @@ private:
     void highlightNode(vtkIdType pointId);
 
     void buildMeshEdges();
+    void syncSectionColors();
+    void rebuildOverlays();
     void buildConditionSymbols();
     void buildKinematicCouplingLines();
     void buildEdgeWave(vtkPolyData *edges);
@@ -115,6 +121,9 @@ private:
 
     /// @brief 场景对象
     vtkSmartPointer<vtkActor> meshActor_;
+    vtkSmartPointer<vtkPlane> clipPlane_;
+    vtkSmartPointer<vtkPlane> cutPlane_;
+    vtkSmartPointer<vtkActor> sectionActor_;
 
     /// @brief 网格
     vtkSmartPointer<vtkUnstructuredGrid> grid_;

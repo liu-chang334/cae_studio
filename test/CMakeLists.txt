@@ -83,7 +83,8 @@ target_include_directories(DisplacementResultSmoke PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../solver/materials/include"
 )
 target_link_libraries(DisplacementResultSmoke PRIVATE
-    CAEMath Qt6::Core VTK::CommonDataModel VTK::FiltersCore VTK::RenderingAnnotation VTK::RenderingOpenGL2 VTK::RenderingLabel)
+    CAEMath Qt6::Core Qt6::Gui VTK::CommonDataModel VTK::FiltersCore VTK::FiltersGeneral
+    VTK::RenderingAnnotation VTK::RenderingOpenGL2 VTK::RenderingLabel)
 vtk_module_autoinit(TARGETS DisplacementResultSmoke MODULES VTK::RenderingOpenGL2)
 set_target_properties(DisplacementResultSmoke PROPERTIES AUTOMOC OFF)
 
@@ -112,11 +113,13 @@ add_executable(StepManagerSmoke
     StepManagerSmoke.cpp
     ../ui/include/StepManagerDialog.h
     ../ui/src/StepManagerDialog.cpp
+    ../ui/src/SectionDialog.cpp
+    ../ui/include/SectionDialog.h
     ../ui/src/SolveSettingsDialog.cpp
     ../ui/src/MinimalUi.cpp
     ../io/src/AbaqusInpReader.cpp
     ../resources/icons.qrc)
-target_include_directories(StepManagerSmoke PRIVATE ../ui/include ../io/include ../model/include)
+target_include_directories(StepManagerSmoke PRIVATE ../ui/include ../io/include ../model/include ../visualization/include)
 target_link_libraries(StepManagerSmoke PRIVATE Qt6::Widgets Qt6::Svg)
 add_test(NAME StepManagerSmoke COMMAND StepManagerSmoke "${CMAKE_CURRENT_SOURCE_DIR}/../abaqus")
 set_tests_properties(StepManagerSmoke PROPERTIES ENVIRONMENT

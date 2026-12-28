@@ -1,13 +1,16 @@
 #include "SolveSettingsDialog.h"
+#include "SectionDialog.h"
 #include "StepManagerDialog.h"
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QFile>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
 #include <QPushButton>
+#include <QSlider>
 #include <QTableWidget>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -27,6 +30,51 @@ void capture(QWidget &dialog, const QString &page) {
         QApplication::processEvents();
         expect(dialog.grab().save(folder + "/" + page + ".png"), "Unable to capture preview");
     }
+}
+
+void checkSectionControls() {
+    MeshData mesh;
+    mesh.nodes = {{1, {-2, -3, 1}}, {2, {4, 3, 5}}};
+    SectionDialog dialog(mesh);
+    dialog.setAttribute(Qt::WA_DontShowOnScreen);
+    dialog.show();
+    auto *position = dialog.findChild<QDoubleSpinBox *>("sectionPosition");
+    auto *slider = dialog.findChild<QSlider *>();
+    const auto press = [&](const QString &name) {
+        for (auto *button : dialog.findChildren<QPushButton *>())
+            if (button->text() == name) {
+                button->click();
+                return;
+            }
+        throw std::runtime_error("Missing section control");
+    };
+    expect(position->value() == 3 && dialog.plane().normal[2] == -1, "Section is not centered on XY");
+    capture(dialog, "section-controls");
+    slider->setValue(250);
+    expect(position->value() == 2 && dialog.plane().origin[2] == 2, "Slider did not move plane");
+    press("反向保留");
+    expect(dialog.plane().normal[2] == 1 && dialog.plane().origin[2] == 2, "Reversal moved the section");
+    press("YZ");
+    expect(dialog.plane().normal[0] == 1 && position->value() == 1, "YZ plane has wrong normal");
+    position->setValue(4);
+    expect(slider->value() == 1000, "Section coordinate did not move slider");
+    press("XZ");
+    expect(dialog.plane().normal[1] == 1 && position->value() == 0, "XZ plane has wrong normal");
+    press("自定义");
+    capture(dialog, "section-oblique");
+    const auto plane = dialog.plane();
+    expect(plane.normal[0] == plane.normal[2] && plane.normal[0] > 0.7, "Custom normal not applied");
+    auto lastValid = plane;
+    for (auto *box : dialog.findChildren<QDoubleSpinBox *>()) {
+        if (box != position && box->value() != 0) {
+            lastValid = dialog.plane();
+            box->setValue(0);
+        }
+    }
+    expect(!slider->isEnabled() && dialog.plane().normal == lastValid.normal && dialog.plane().origin == lastValid.origin,
+           "Invalid normal replaced last section");
+    press("恢复完整");
+    expect(!dialog.isVisible(), "Restore did not close section controls");
 }
 
 void checkBeam(const std::filesystem::path &root) {
@@ -187,6 +235,7 @@ int main(int argc, char **argv) {
     app.setFont(QFont("Microsoft YaHei UI", 9));
     try {
         const auto root = std::filesystem::path(argv[1]);
+        checkSectionControls();
         checkBeam(root);
         checkPropagation();
         for (const auto *path : {"job1-explicit/job1.inp", "plastic-cube/cube.inp"}) {

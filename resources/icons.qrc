@@ -7,6 +7,7 @@
     <file alias="show-load-values.svg">icons/show-load-values.svg</file>
     <file alias="show-boundaries.svg">icons/show-boundaries.svg</file>
     <file alias="mesh-wave.svg">icons/mesh-wave.svg</file>
+    <file alias="section.svg">icons/section.svg</file>
     <file alias="solve.svg">icons/solve.svg</file>
     <file alias="analysis-steps.svg">icons/analysis-steps.svg</file>
     <file alias="contour.svg">icons/contour.svg</file>

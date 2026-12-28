@@ -32,6 +32,7 @@ find_package(Qt6 CONFIG REQUIRED COMPONENTS
 find_package(VTK CONFIG REQUIRED COMPONENTS
   CommonCore
   FiltersCore # 提取单元与网格边线
+  FiltersGeneral
   GUISupportQt
   RenderingOpenGL2
   InteractionWidgets
@@ -62,6 +63,7 @@ add_executable(CAEStudio WIN32
 
   ui/src/MainWindow.cpp
   ui/src/StepManagerDialog.cpp
+  ui/src/SectionDialog.cpp
   ui/src/SolveSettingsDialog.cpp
   ui/src/MinimalUi.cpp
   ui/src/MeshViewport.cpp
@@ -106,6 +108,7 @@ target_include_directories(CAEStudio PRIVATE
 target_sources(CAEStudio PRIVATE
     ui/include/MainWindow.h
     ui/include/StepManagerDialog.h
+    ui/include/SectionDialog.h
     ui/include/MeshViewport.h
 )
 
@@ -123,6 +126,7 @@ target_link_libraries(CAEStudio PRIVATE
   VTK::RenderingAnnotation
   VTK::RenderingLabel
   VTK::FiltersCore # 链接单元与边线提取模块
+  VTK::FiltersGeneral
 )
 
 # 检查生成平台

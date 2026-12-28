@@ -13,6 +13,7 @@
 #include "vtkScene.h"
 
 #include <QFile>
+#include <QImage>
 #include <QStandardPaths>
 #include <QTemporaryDir>
 
@@ -29,6 +30,8 @@
 #include <vtkDoubleArray.h>
 #include <vtkLabelPlacementMapper.h>
 #include <vtkNew.h>
+#include <vtkPlane.h>
+#include <vtkPlaneCollection.h>
 #include <vtkPointData.h>
 #include <vtkPointSetToLabelHierarchy.h>
 #include <vtkPoints.h>
@@ -291,6 +294,131 @@ void checkNodalResults() {
            "An incomplete integration-point CSV was accepted");
 }
 
+void checkSection(vtkUnstructuredGrid *grid) {
+    const auto count = grid->GetNumberOfPoints();
+    const auto cells = grid->GetNumberOfCells();
+    auto *points = grid->GetPoints();
+    vtkNew<vtkUnstructuredGrid> display;
+    display->ShallowCopy(grid);
+    std::vector<double> u(3 * count, 0.0);
+    for (vtkIdType i = 0; i < count; ++i)
+        u[3 * i + 2] = grid->GetPoint(i)[2];
+    expect(vtkBuilder::setDisplacements(display, u), "Missing section test displacement");
+    vtkScene scene;
+    scene.setMesh(display);
+    expect(!scene.setSectionPlane(SectionPlane{{}, {}}), "Accepted zero section normal");
+    const SectionPlane plane{{0, 0, 0.35}, {0, 0, -1}};
+    expect(scene.setSectionPlane(plane), "Could not enable section");
+    auto *actors = scene.renderer()->GetActors();
+    actors->InitTraversal();
+    auto *surface = actors->GetNextActor()->GetMapper();
+    auto *edges = actors->GetNextActor()->GetMapper();
+    auto *actor = actors->GetNextActor();
+    auto *cap = actor ? vtkPolyDataMapper::SafeDownCast(actor->GetMapper()) : nullptr;
+    expect(cap && surface->GetNumberOfClippingPlanes() == 1 && edges->GetNumberOfClippingPlanes() == 1,
+           "Missing cap or unclipped mesh edges");
+    auto *clip = surface->GetClippingPlanes()->GetItem(0);
+    expect(clip->EvaluateFunction(0, 0, 0) > 0 && clip->EvaluateFunction(0, 0, 1) < 0, "Wrong retained side");
+    expect(scene.setContour("DisplacementZ", "U3", false) && cap->GetScalarVisibility() &&
+               cap->GetLookupTable() == surface->GetLookupTable(), "Section color scale is inconsistent");
+    for (const double scale : {0.0, 1.0, 0.0}) {
+        expect(scene.setDeformation(scale), "Could not deform section");
+        cap->Update();
+        auto *cut = cap->GetInput();
+        auto *ids = cut->GetCellData()->GetArray("ElementIds");
+        auto *field = cut->GetPointData()->GetArray("DisplacementZ");
+        expect(cut->GetNumberOfPolys() >= cells && ids && field, "Missing section polygons, source IDs or field");
+        for (vtkIdType i = 0; i < cut->GetNumberOfPoints(); ++i) {
+            expect(std::abs(cut->GetPoint(i)[2] - 0.35) < 1e-6, "Section left its plane");
+            expect(std::abs(field->GetTuple1(i) - 0.35 / (1.0 + scale)) < 1e-6, "Section did not interpolate current field");
+        }
+    }
+    scene.clearContour();
+    expect(!cap->GetScalarVisibility(), "Stale section contour");
+    expect(scene.setSectionPlane(SectionPlane{plane.origin, {0, 0, 1}}) && clip->EvaluateFunction(0, 0, 1) > 0,
+           "Reversing the section did not change sides");
+    scene.faceSection();
+    expect(scene.renderer()->GetActiveCamera()->GetDirectionOfProjection()[2] > 0.9999, "Camera faces the wrong cut side");
+    expect(scene.setSectionPlane(SectionPlane{{0.5, 0, 0}, {-1, -1, -1}}), "Oblique section failed");
+    cap->Update();
+    expect(cap->GetInput()->GetNumberOfPolys() > 0, "Oblique plane produced no section");
+    for (vtkIdType i = 0; i < cap->GetInput()->GetNumberOfPoints(); ++i) {
+        const auto *p = cap->GetInput()->GetPoint(i);
+        expect(std::abs(p[0] + p[1] + p[2] - 0.5) < 1e-6, "Oblique section has stale points");
+    }
+    expect(scene.setSectionPlane(std::nullopt) && scene.renderer()->GetActors()->GetNumberOfItems() == 2 &&
+               !surface->GetNumberOfClippingPlanes() && !edges->GetNumberOfClippingPlanes() &&
+               display->GetPoints() == points && display->GetNumberOfCells() == cells, "Section did not restore original mesh");
+}
+
+void checkSectionOnInterface() {
+    MeshData mesh;
+    for (int z = 0; z <= 2; ++z) {
+        const double h = z;
+        mesh.nodes.push_back({4 * z + 1, {0, 0, h}});
+        mesh.nodes.push_back({4 * z + 2, {1, 0, h}});
+        mesh.nodes.push_back({4 * z + 3, {1, 1, h}});
+        mesh.nodes.push_back({4 * z + 4, {0, 1, h}});
+    }
+    mesh.elements = {{901, {1,2,3,4,5,6,7,8}, CellTopology::HEXAHEDRON},
+                     {902, {5,6,7,8,9,10,11,12}, CellTopology::HEXAHEDRON}};
+    vtkScene scene;
+    scene.setMesh(vtkBuilder{}.build(mesh).grid);
+    for (double sign : {-1.0, 1.0}) {
+        expect(scene.setSectionPlane(SectionPlane{{0, 0, 1}, {0, 0, sign}}), "Failed to cut at interface");
+        auto *actors = scene.renderer()->GetActors();
+        actors->InitTraversal();
+        actors->GetNextActor();
+        actors->GetNextActor();
+        auto *cap = vtkPolyDataMapper::SafeDownCast(actors->GetNextActor()->GetMapper());
+        cap->Update();
+        auto *ids = cap->GetInput()->GetCellData()->GetArray("ElementIds");
+        expect(ids && ids->GetNumberOfTuples() == 1 && ids->GetTuple1(0) == (sign < 0 ? 901 : 902),
+               "Cut on a shared face reported the discarded cell");
+    }
+}
+
+void renderSection(const char *path, const QString &output) {
+    const auto model = AbaqusInpReader{}.read(path);
+    expect(model.success(), "Invalid preview mesh");
+    auto grid = vtkBuilder{}.build(model.model.mesh).grid;
+    vtkScene scene;
+    vtkNew<vtkRenderWindow> window;
+    window->SetOffScreenRendering(1);
+    window->SetSize(960, 600);
+    window->SetMultiSamples(4);
+    window->AddRenderer(scene.renderer());
+    scene.setMesh(grid);
+    auto *camera = scene.renderer()->GetActiveCamera();
+    camera->SetPosition(6, -8, 5);
+    camera->SetFocalPoint(0, 0, 0);
+    camera->SetViewUp(0, 0, 1);
+    camera->ParallelProjectionOn();
+    scene.resetCamera();
+    camera->Zoom(1.35);
+    double center[3];
+    grid->GetCenter(center);
+    scene.setSectionPlane(SectionPlane{{center[0], center[1], center[2]}, {-0.6, 0.2, -1}});
+    auto save = [&](const QString &file) {
+        window->Render();
+        vtkNew<vtkUnsignedCharArray> pixels;
+        window->GetRGBACharPixelData(0, 0, 959, 599, 0, pixels);
+        const QImage image(pixels->GetPointer(0), 960, 600, QImage::Format_RGBA8888);
+        expect(image.mirrored().convertToFormat(QImage::Format_RGB888).save(file), "Preview write failed");
+    };
+    save(output + ".png");
+    expect(scene.pickElement(480, 300).has_value(), "Could not pick the cut surface");
+    scene.clearHighlight();
+    const auto result = solveSteps(model.model, LinearStaticConstraintMethod::Reduction);
+    const auto &frame = result.front().frames.at(0);
+    expect(vtkBuilder::setDisplacements(grid, frame.nodal.displacements) && scene.setDeformation(0.5) &&
+               scene.setContour("DisplacementMagnitude", "U", false), "Could not show section result");
+    scene.setSectionPlane(SectionPlane{{center[0], center[1], center[2]}, {-0.1, 0.55, -1}});
+    save(output + "-result.png");
+    scene.setSectionPlane(std::nullopt);
+    save(output + "-restored.png");
+}
+
 void checkC3D8RAndC3D4() {
     QTemporaryDir directory;
     expect(directory.isValid(), "Could not create C3D8R/C3D4 test directory");
@@ -375,6 +503,7 @@ S, E
     expect(grid.success() && grid.grid->GetCellType(0) == VTK_HEXAHEDRON && grid.grid->GetCellType(1) == VTK_TETRA &&
                vtkBuilder::setNodalFields(grid.grid, frame.material.nodes, results[0].fields),
            "New element results could not populate the VTK grid");
+    checkSection(grid.grid);
     QString error;
     const auto fingerprint = DisplacementResultIO::fingerprint(input.fileName(), error);
     const auto csv = ElasticResultPaths::forDisplacement(directory.filePath(QStringLiteral("solids.displacement.csv")));
@@ -643,6 +772,7 @@ S, E
                vtkBuilder::setNodalFields(grid.grid, frame.material.nodes, results[0].fields),
            "C3D10 results could not populate the quadratic tetrahedron for display");
     checkDeformation(grid.grid, frame);
+    checkSection(grid.grid);
     QString error;
     const auto fingerprint = DisplacementResultIO::fingerprint(input.fileName(), error);
     const auto resultPath = directory.filePath(QStringLiteral("tetrahedron.results"));
@@ -1481,12 +1611,17 @@ void benchmark(const char *inputPath, const char *referencePath) {
 
 int main(int argc, char **argv) {
     try {
+        if (argc == 4 && std::string(argv[1]) == "--section-preview") {
+            renderSection(argv[2], QString::fromLocal8Bit(argv[3]));
+            return 0;
+        }
         if (argc == 4 && std::string(argv[1]) == "--benchmark") {
             benchmark(argv[2], argv[3]);
             return 0;
         }
         checkResults();
         checkNodalResults();
+        checkSectionOnInterface();
         checkC3D8RAndC3D4();
         checkC3D10();
         checkKinematicCoupling();

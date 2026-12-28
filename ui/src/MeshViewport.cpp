@@ -74,6 +74,8 @@ void MeshViewport::setMesh(vtkUnstructuredGrid *grid, bool animateImport, bool r
     importAnimation_->stop();
 
     scene_->setMesh(grid, resetView);
+    if (section_)
+        scene_->setSectionPlane(section_);
 
     if (animateImport) {
         scene_->setMeshRevealProgress(0.0);
@@ -84,6 +86,18 @@ void MeshViewport::setMesh(vtkUnstructuredGrid *grid, bool animateImport, bool r
 
 // 与随后更新的云图共用一次渲染。
 bool MeshViewport::setDeformation(double scale) { return scene_->setDeformation(scale); }
+
+void MeshViewport::faceSection() {
+    scene_->faceSection();
+    renderWindow()->Render();
+}
+
+void MeshViewport::setSectionPlane(const std::optional<SectionPlane> &section) {
+    if (scene_->setSectionPlane(section)) {
+        section_ = section;
+        renderWindow()->Render();
+    }
+}
 
 bool MeshViewport::setContour(const char *arrayName, const char *title, bool showLegend, const char *legendFooter) {
     if (importAnimation_->state() == QAbstractAnimation::Running) {
@@ -133,6 +147,7 @@ void MeshViewport::refreshEdgeWave() {
 }
 
 void MeshViewport::clear() {
+    section_.reset();
     edgeAnimation_->stop();  // 停止边线传播动画
     importAnimation_->stop();  // 停止导入动画
     scene_->clear();  // 清除场景

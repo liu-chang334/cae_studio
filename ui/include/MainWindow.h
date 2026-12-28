@@ -26,6 +26,7 @@ class QToolButton;
 class FloatingToolPalette;
 class SoftLogPanel;
 class MeshViewport;
+class SectionDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -128,6 +129,8 @@ private:
     QAction *showLoadsAction_ = nullptr;
     QAction *showBoundariesAction_ = nullptr;
     QAction *edgeWaveAction_ = nullptr;
+    QAction *sectionAction_ = nullptr;
+    SectionDialog *sectionDialog_ = nullptr;
 
     Workspace workspace_ = Workspace::Preprocess;
     bool solving_ = false;

@@ -28,6 +28,18 @@ QIcon loadUiIcon(const QString &resourcePath) {
     return icon;
 }
 
+// 保留输入精度，在窄面板中省略小数末尾的零。
+QString CompactDoubleSpinBox::textFromValue(double value) const {
+    auto text = QDoubleSpinBox::textFromValue(value);
+    if (text.contains(locale().decimalPoint())) {
+        while (text.endsWith(locale().zeroDigit()))
+            text.chop(1);
+        if (text.endsWith(locale().decimalPoint()))
+            text.chop(locale().decimalPoint().size());
+    }
+    return text;
+}
+
 SoftCheckBox::SoftCheckBox(const QString &text, QWidget *parent) : QCheckBox(text, parent) {
     setCursor(Qt::PointingHandCursor);
     setFocusPolicy(Qt::StrongFocus);

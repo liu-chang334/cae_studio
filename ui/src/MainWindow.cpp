@@ -5,6 +5,7 @@
 #include "MeshViewport.h"
 #include "MinimalUi.h"
 #include "PardisoSolver.h"
+#include "SectionDialog.h"
 #include "SolveSettingsDialog.h"
 #include "StepManagerDialog.h"
 #include "StepResultIO.h"
@@ -52,24 +53,6 @@
 #include <utility>
 
 namespace {
-
-// 保留小比例输入精度，同时让整数系数在窄面板中保持简短。
-class DeformationScaleBox : public QDoubleSpinBox {
-public:
-    using QDoubleSpinBox::QDoubleSpinBox;
-
-protected:
-    QString textFromValue(double value) const override {
-        auto text = QDoubleSpinBox::textFromValue(value);
-        if (text.contains(locale().decimalPoint())) {
-            while (text.endsWith(locale().zeroDigit()))
-                text.chop(1);
-            if (text.endsWith(locale().decimalPoint()))
-                text.chop(locale().decimalPoint().size());
-        }
-        return text;
-    }
-};
 
 const char *analysisKeyword(AnalysisType type) {
     if (type == AnalysisType::Frequency)
@@ -250,7 +233,7 @@ void MainWindow::setupResultPopup() {
     deformationRow->addWidget(autoScaleCheck_, 1);
     layout->addLayout(deformationRow);
 
-    deformationScale_ = new DeformationScaleBox(card);
+    deformationScale_ = new CompactDoubleSpinBox(card);
     deformationScale_->setDecimals(8);
     deformationScale_->setRange(0.0, 1e12);
     deformationScale_->setValue(1.0);
@@ -405,6 +388,38 @@ void MainWindow::setupToolPalettes() {
     edgeWaveAction_->setChecked(false);
     connect(edgeWaveAction_, &QAction::toggled, viewport_, &MeshViewport::setEdgeWaveEnabled);
 
+    sectionAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/section.svg")), tr("剖切视图"), this);
+    sectionAction_->setCheckable(true);
+    sectionAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+J")));
+    sectionAction_->setShortcutContext(Qt::ApplicationShortcut);
+    sectionAction_->setToolTip(tr("剖切视图 · Ctrl+J"));
+    addAction(sectionAction_);
+    connect(sectionAction_, &QAction::toggled, this, [this](bool enabled) {
+        if (!enabled) {
+            if (sectionDialog_)
+                sectionDialog_->hide();
+            viewport_->setSectionPlane(std::nullopt);
+            return;
+        }
+        if (!sectionDialog_) {
+            sectionDialog_ = new SectionDialog(currentModel_.mesh, this);
+            connect(sectionDialog_, &SectionDialog::faceRequested, viewport_, &MeshViewport::faceSection);
+            connect(sectionDialog_, &SectionDialog::planeChanged, this, [this] {
+                viewport_->setSectionPlane(sectionDialog_->plane());
+            });
+            connect(sectionDialog_, &QDialog::finished, this, [this] { sectionAction_->setChecked(false); });
+            sectionDialog_->adjustSize();
+            const auto area = screen()->availableGeometry();
+            const auto anchor = viewport_->mapToGlobal(QPoint(viewport_->width() - sectionDialog_->width() - 18,
+                                                              std::max(110, viewport_->height() / 3)));
+            sectionDialog_->move(std::clamp(anchor.x(), area.left(), std::max(area.left(), area.right() - sectionDialog_->width())),
+                                 std::clamp(anchor.y(), area.top() + 32, std::max(area.top() + 32, area.bottom() - 260)));
+        }
+        viewport_->setSectionPlane(sectionDialog_->plane());
+        sectionDialog_->show();
+        sectionDialog_->raise();
+    });
+
     stepsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/analysis-steps.svg")), tr("分析步管理器"), this);
     stepsAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+I")));
     stepsAction_->setToolTip(tr("分析步管理器 · Ctrl+I"));
@@ -432,6 +447,7 @@ void MainWindow::setupToolPalettes() {
     selectionPalette_->addActionButton(pickNodeAction_);
     selectionPalette_->addActionButton(showLoadsAction_);
     selectionPalette_->addActionButton(showBoundariesAction_);
+    selectionPalette_->addActionButton(sectionAction_);
     selectionPalette_->addActionButton(edgeWaveAction_);
     selectionPalette_->move(24, 72);
     analysisPalette_ = new FloatingToolPalette(tr("求解与后处理"), viewport_);
@@ -681,6 +697,7 @@ void MainWindow::updateActionStates() {
     showLoadsAction_->setEnabled(hasFullModel);
     showBoundariesAction_->setEnabled(hasFullModel);
     edgeWaveAction_->setEnabled(hasModel);
+    sectionAction_->setEnabled(hasModel);
     solveAction_->setToolTip(solving_ ? tr("正在求解并保存结果…") : tr("求解设置 · F5"));
     viewResultsAction_->setChecked(workspace_ == Workspace::Postprocess && componentCombo_->currentIndex() >= 0 &&
                                    contourCheck_->isChecked());
@@ -795,6 +812,9 @@ void MainWindow::onOpenFile() {
         }
 
         // 验证成功后才替换当前模型 取消或失败不会丢失已打开的模型
+        sectionAction_->setChecked(false);
+        delete sectionDialog_;
+        sectionDialog_ = nullptr;
         workingDirectory_ = directory.absolutePath();  // 更新当前工作目录
         inputFilePath_ = inputPath;  // 保存inp文件绝对路径
         inputFingerprint_ = inputHash;  // 保存inp文件指纹

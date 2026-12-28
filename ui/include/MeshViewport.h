@@ -1,6 +1,9 @@
 #pragma once
 
 #include "ConditionSymbols.h"
+#include "SectionPlane.h"
+
+#include <optional>
 
 #include <QVTKOpenGLNativeWidget.h>
 #include <vtkSmartPointer.h>
@@ -30,6 +33,8 @@ public:
      */
     void setMesh(vtkUnstructuredGrid *grid, bool animateImport = true, bool resetView = true);
     bool setDeformation(double scale);
+    void setSectionPlane(const std::optional<SectionPlane> &section);
+    void faceSection();
     void setConditionSymbols(const ConditionSymbols &symbols, LoadDisplayMode loadMode, bool showBoundaries);
     void setConditionVisibility(LoadDisplayMode loadMode, bool showBoundaries);
     void setEdgeWaveEnabled(bool enabled);
@@ -103,6 +108,7 @@ private:
 
     /// @brief vtk场景
     vtkScene *scene_ = nullptr;
+    std::optional<SectionPlane> section_;
 
     /// @brief 坐标系
     vtkSmartPointer<vtkOrientationMarkerWidget> orientationWidget_ = nullptr;

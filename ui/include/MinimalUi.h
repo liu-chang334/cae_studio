@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QCheckBox>
+#include <QDoubleSpinBox>
 #include <QIcon>
 #include <QLabel>
 #include <QPoint>
@@ -11,6 +12,14 @@ class QPlainTextEdit;
 class QVBoxLayout;
 
 QIcon loadUiIcon(const QString &resourcePath);
+
+class CompactDoubleSpinBox : public QDoubleSpinBox {
+public:
+    using QDoubleSpinBox::QDoubleSpinBox;
+
+protected:
+    QString textFromValue(double value) const override;
+};
 
 // 自绘状态标记，避免透明小窗中原生复选框的勾选颜色不可见。
 class SoftCheckBox : public QCheckBox {

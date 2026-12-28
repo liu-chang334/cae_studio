@@ -22,6 +22,7 @@
 #include <vtkCellType.h>
 #include <vtkCommand.h>
 #include <vtkCoordinate.h>
+#include <vtkCutter.h>
 #include <vtkDataSetMapper.h>
 #include <vtkDiscretizableColorTransferFunction.h>
 #include <vtkDoubleArray.h>
@@ -34,6 +35,7 @@
 #include <vtkMatrix4x4.h>
 #include <vtkNew.h>
 #include <vtkOrientationMarkerWidget.h>
+#include <vtkPlane.h>
 #include <vtkPointData.h>
 #include <vtkPointPicker.h>
 #include <vtkPointSetToLabelHierarchy.h>
@@ -47,6 +49,7 @@
 #include <vtkScalarBarActor.h>
 #include <vtkShaderProperty.h>
 #include <vtkStringArray.h>
+#include <vtkTableBasedClipDataSet.h>
 #include <vtkTextActor.h>
 #include <vtkTextProperty.h>
 #include <vtkTubeFilter.h>
@@ -208,6 +211,95 @@ void vtkScene::setMesh(vtkUnstructuredGrid *grid, bool resetView) {
         renderer_->ResetCameraClippingRange();
 }
 
+bool vtkScene::setSectionPlane(const std::optional<SectionPlane> &section) {
+    if (!grid_)
+        return false;
+    if (section) {
+        auto n = section->normal;
+        const double length = std::hypot(n[0], n[1], n[2]);
+        if (!std::isfinite(length) || length <= 0.0 ||
+            !std::all_of(section->origin.begin(), section->origin.end(), [](double x) { return std::isfinite(x); }))
+            return false;
+        for (auto &v : n)
+            v /= length;
+        if (!clipPlane_) {
+            clipPlane_ = vtkSmartPointer<vtkPlane>::New();
+            cutPlane_ = vtkSmartPointer<vtkPlane>::New();
+            for (auto *actor : {meshActor_.GetPointer(), edgeActor_.GetPointer(), edgeWaveActor_.GetPointer()})
+                if (actor)
+                    actor->GetMapper()->AddClippingPlane(clipPlane_);
+
+            // 外表面和原始边线在 GPU 上裁剪。只计算相交单元的截面，保留单元号和插值场。
+            vtkNew<vtkCutter> cutter;
+            cutter->SetInputData(grid_);
+            cutter->SetCutFunction(cutPlane_);
+            cutter->GenerateTrianglesOff();
+            cutter->SetOutputPointsPrecision(vtkAlgorithm::DOUBLE_PRECISION);
+            vtkNew<vtkPolyDataMapper> mapper;
+            mapper->SetInputConnection(cutter->GetOutputPort());
+            sectionActor_ = vtkSmartPointer<vtkActor>::New();
+            sectionActor_->SetMapper(mapper);
+            auto *property = sectionActor_->GetProperty();
+            property->LightingOff();
+            property->SetColor(0.98, 0.74, 0.39);
+            property->EdgeVisibilityOn();
+            property->SetEdgeColor(0.12, 0.19, 0.22);
+            property->SetLineWidth(1.1);
+            renderer_->AddActor(sectionActor_);
+            syncSectionColors();
+        }
+        clipPlane_->SetOrigin(section->origin.data());
+        clipPlane_->SetNormal(n.data());
+        // 截面与单元面重合时，取保留侧的单元编号。
+        cutPlane_->SetOrigin(section->origin.data());
+        cutPlane_->SetNormal(-n[0], -n[1], -n[2]);
+    } else {
+        if (!clipPlane_)
+            return true;
+        for (auto *actor : {meshActor_.GetPointer(), edgeActor_.GetPointer(), edgeWaveActor_.GetPointer()})
+            if (actor)
+                actor->GetMapper()->RemoveClippingPlane(clipPlane_);
+        renderer_->RemoveActor(sectionActor_);
+        sectionActor_ = nullptr;
+        clipPlane_ = nullptr;
+        cutPlane_ = nullptr;
+    }
+    clearHighlight();
+    rebuildOverlays();
+    return true;
+}
+
+void vtkScene::faceSection() {
+    if (!clipPlane_)
+        return;
+    auto *camera = renderer_->GetActiveCamera();
+    const auto *n = clipPlane_->GetNormal();
+    const auto *focus = camera->GetFocalPoint();
+    const double distance = camera->GetDistance();
+    camera->SetPosition(focus[0] - distance * n[0], focus[1] - distance * n[1], focus[2] - distance * n[2]);
+    if (std::abs(n[2]) > 0.9)
+        camera->SetViewUp(0, 1, 0);
+    else
+        camera->SetViewUp(0, 0, 1);
+    camera->OrthogonalizeViewUp();
+    renderer_->ResetCamera();
+}
+
+void vtkScene::syncSectionColors() {
+    if (!sectionActor_)
+        return;
+    auto *surface = meshActor_->GetMapper();
+    auto *section = sectionActor_->GetMapper();
+    section->SetScalarVisibility(surface->GetScalarVisibility());
+    if (surface->GetScalarVisibility()) {
+        section->SetLookupTable(surface->GetLookupTable());
+        section->UseLookupTableScalarRangeOn();
+        section->SetScalarModeToUsePointFieldData();
+        section->SelectColorArray(surface->GetArrayName());
+        section->InterpolateScalarsBeforeMappingOn();
+    }
+}
+
 bool vtkScene::setDeformation(double scale) {
     if (!grid_ || !referencePoints_ || !std::isfinite(scale))
         return false;
@@ -248,17 +340,22 @@ bool vtkScene::setDeformation(double scale) {
     if (highlightedNode_) {
         const auto id = *highlightedNode_;
         clearHighlight();
-        highlightNode(id);
+        if (!clipPlane_ || clipPlane_->EvaluateFunction(grid_->GetPoint(id)) >= 0)
+            highlightNode(id);
     }
+    rebuildOverlays();
+    renderer_->ResetCameraClippingRange();
+    return true;
+}
+
+void vtkScene::rebuildOverlays() {
     if (kinematicCouplingLines_) {
         renderer_->RemoveActor2D(kinematicCouplingLines_);
         kinematicCouplingLines_ = nullptr;
-        buildKinematicCouplingLines();
     }
+    buildKinematicCouplingLines();
     buildConditionSymbols();
     setConditionVisibility(loadMode_, showBoundaries_);
-    renderer_->ResetCameraClippingRange();
-    return true;
 }
 
 void vtkScene::buildKinematicCouplingLines() {
@@ -273,6 +370,17 @@ void vtkScene::buildKinematicCouplingLines() {
         Point reference, node;
         grid_->GetPoint(endpoints[0], reference.data());
         grid_->GetPoint(endpoints[1], node.data());
+        if (clipPlane_) {
+            const double a = clipPlane_->EvaluateFunction(reference.data());
+            const double b = clipPlane_->EvaluateFunction(node.data());
+            if (a < 0 && b < 0)
+                continue;
+            if (a < 0 || b < 0) {
+                auto &outside = a < 0 ? reference : node;
+                for (int axis = 0; axis < 3; ++axis)
+                    outside[axis] = reference[axis] + (node[axis] - reference[axis]) * (a / (a - b));
+            }
+        }
         geometry.segment(reference, node);
     }
     kinematicCouplingLines_ = geometry.actor(75.0 / 255.0, 104.0 / 255.0, 135.0 / 255.0, 1.0);
@@ -328,6 +436,8 @@ void vtkScene::buildConditionSymbols() {
         const auto &symbol = found->second;
         Point node;
         grid_->GetPoint(index, node.data());
+        if (clipPlane_ && clipPlane_->EvaluateFunction(node.data()) < 0)
+            continue;
         bool hasLoad = false;
         for (int axis = 0; axis < 3; ++axis) {
             const double force = symbol.forces[axis];
@@ -632,6 +742,7 @@ bool vtkScene::setContour(const char *arrayName, const char *title, bool showLeg
     mapper->SelectColorArray(arrayName);
     mapper->InterpolateScalarsBeforeMappingOn();
     mapper->ScalarVisibilityOn();
+    syncSectionColors();
     meshActor_->GetProperty()->LightingOff();
     // 4. 色标只创建一次，切换结果时复用
     if (!scalarBar_) {
@@ -733,11 +844,17 @@ void vtkScene::clearContour() {
     auto *mapper = vtkDataSetMapper::SafeDownCast(meshActor_->GetMapper());
     if (mapper)
         mapper->ScalarVisibilityOff();
+    syncSectionColors();
     meshActor_->GetProperty()->LightingOn();
     setMeshRevealProgress(1.0);
 }
 
 void vtkScene::clear() {
+    if (sectionActor_)
+        renderer_->RemoveActor(sectionActor_);
+    sectionActor_ = nullptr;
+    clipPlane_ = nullptr;
+    cutPlane_ = nullptr;
     // 1. 清除高亮
     clearHighlight();
     setConditionSymbols({});
@@ -781,11 +898,19 @@ std::optional<MeshId> vtkScene::pickElement(int x, int y) {
     // 3. 选择单元
     auto picker = vtkSmartPointer<vtkCellPicker>::New();
     picker->AddPickList(meshActor_);  // 添加场景对象到选择列表
+    if (sectionActor_)
+        picker->AddPickList(sectionActor_);
     picker->PickFromListOn();  // 仅从列表中选择
     if (!picker->Pick(x, y, 0.0, renderer_))  // 选择单元
         return std::nullopt;  // 未选中单元
-    const vtkIdType cellId = picker->GetCellId();  // 选中的vtk内部索引
+    vtkIdType cellId = picker->GetCellId();
     auto *elementIds = vtkTypeInt64Array::SafeDownCast(grid_->GetCellData()->GetArray("ElementIds"));  // 获取单元原始id数组
+    if (sectionActor_ && picker->GetActor() == sectionActor_) {
+        auto *ids = vtkTypeInt64Array::SafeDownCast(picker->GetDataSet()->GetCellData()->GetArray("ElementIds"));
+        if (!elementIds || !ids || cellId < 0 || cellId >= ids->GetNumberOfValues())
+            return std::nullopt;
+        cellId = elementIds->LookupValue(ids->GetValue(cellId));
+    }
     if (!elementIds || cellId < 0 || cellId >= elementIds->GetNumberOfValues())
         return std::nullopt;
     // 4. 高亮选中的单元
@@ -809,6 +934,8 @@ std::optional<MeshId> vtkScene::pickNode(int x, int y) {
     auto *nodeIds = vtkTypeInt64Array::SafeDownCast(grid_->GetPointData()->GetArray("NodeIds"));
     if (!nodeIds || pointId < 0 || pointId >= nodeIds->GetNumberOfValues())
         return std::nullopt;
+    if (clipPlane_ && clipPlane_->EvaluateFunction(grid_->GetPoint(pointId)) < 0)
+        return std::nullopt;
     // 4. 高亮选中的节点
     highlightNode(pointId);
     return static_cast<MeshId>(nodeIds->GetValue(pointId));
@@ -828,7 +955,14 @@ void vtkScene::highlightCell(vtkIdType cellId) {
     extract->SetInputData(grid_);  // 装入原始完整网格
     extract->AddCellIds(&cellId, 1);  // 添加提取对象id
     auto mapper = vtkSmartPointer<vtkDataSetMapper>::New();
-    mapper->SetInputConnection(extract->GetOutputPort());  // 将extract提取结果交给mapper
+    if (clipPlane_) {
+        vtkNew<vtkTableBasedClipDataSet> clip;
+        clip->SetInputConnection(extract->GetOutputPort());
+        clip->SetClipFunction(clipPlane_);
+        mapper->SetInputConnection(clip->GetOutputPort());
+    } else {
+        mapper->SetInputConnection(extract->GetOutputPort());
+    }
     mapper->ScalarVisibilityOff();  // 不显示标量场
     // 2. 设置深度偏移, 防止深度冲突
     vtkMapper::SetResolveCoincidentTopologyToPolygonOffset();  // 启用Polygon-Offset模式
@@ -1014,6 +1148,8 @@ void vtkScene::buildEdgeWave(vtkPolyData *edges) {
     waveMapper->MapDataArrayToVertexAttribute("waveDistanceMC", "EdgeWaveDistance", vtkDataObject::FIELD_ASSOCIATION_POINTS, -1);
     edgeWaveActor_ = vtkSmartPointer<vtkActor>::New();
     edgeWaveActor_->SetMapper(waveMapper);
+    if (clipPlane_)
+        waveMapper->AddClippingPlane(clipPlane_);
     edgeWaveActor_->GetProperty()->SetColor(0.0, 0.0, 0.0);
     edgeWaveActor_->GetProperty()->LightingOff();
     auto *shader = edgeWaveActor_->GetShaderProperty();
