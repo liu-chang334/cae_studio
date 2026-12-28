@@ -21,6 +21,21 @@ struct ElementSectionInfo {
     std::size_t nodeCount = 0;
 };
 
+/// 与 model.steps 同序的导入信息。求解器只使用合并后的 AnalysisStep。
+struct AbaqusStepInfo {
+    std::size_t line = 0;
+    std::string stepCard;
+    std::string fieldCard;
+    std::string inheritedOutputFrom;
+    std::string baseStep;
+    // 合并时本步定义排在继承的条件之前。
+    std::size_t localLoads = 0;
+    std::size_t localBoundaries = 0;
+    bool replaceLoads = false;
+    bool replaceBoundaries = false;
+    bool historyRequested = false;
+};
+
 /**
  * @brief 保存读取Abaqus inp文件的结果
  * @details 包含网格数据, 错误信息, 警告信息
@@ -30,6 +45,7 @@ struct AbaqusReadResult {
     FEModel model;
     std::string error;
     std::vector<std::string> warnings;
+    std::vector<AbaqusStepInfo> stepInfo;
 
     bool success() const { return error.empty() && !model.mesh.nodes.empty() && !model.mesh.elements.empty(); }
 };

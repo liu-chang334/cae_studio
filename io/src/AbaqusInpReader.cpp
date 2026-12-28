@@ -303,6 +303,9 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 stepLine = lineNumber;
                 stepState = StepState::NeedsProcedure;  // 进入分析过程卡片状态
                 auto &step = model.steps.emplace_back();
+                auto &info = result.stepInfo.emplace_back();
+                info.line = lineNumber;
+                info.stepCard = line;
                 step.name = keywordValue(fields, "NAME");
                 if (step.name.empty())
                     step.name = "Step-" + std::to_string(model.steps.size());
@@ -402,6 +405,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     return result;
                 }
                 section = Section::Load;
+            } else if (keyword == "*DLOAD" || keyword == "*DSLOAD") {
+                result.warnings.push_back(lineMessage(lineNumber, "暂不支持分布荷载 " + keyword + "，已跳过该段"));
             } else if (keyword == "*CLOAD") {
                 currentLoadAmplitude = toUpperAscii(keywordValue(fields, "AMPLITUDE"));
                 const auto op = keywordValue(fields, "OP");
@@ -445,6 +450,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 auto &stepData = stepKeywords.back();
                 const auto op = toUpperAscii(keywordValue(fields, "OP"));
                 if (!fieldOutput) {
+                    if (hasKeywordFlag(fields, "HISTORY"))
+                        result.stepInfo.back().historyRequested = true;
                     if (hasKeywordFlag(fields, "HISTORY") && (op.empty() || op == "NEW"))
                         stepData.clearsFieldOutput = true;
                     result.warnings.push_back(lineMessage(lineNumber, "仅支持 *OUTPUT, FIELD，已跳过该输出请求"));
@@ -466,6 +473,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     return result;
                 }
                 stepData.fieldOutput = true;
+                result.stepInfo.back().fieldCard = line;
                 output.fields = {};
                 if (!variable.empty())
                     output.fields = {true, true, true, true};
@@ -882,21 +890,28 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         if (!validateConditions(step.loads, step.boundaries))
             return result;
         const auto &previous = general ? *general : initialConditions;
+        auto &info = result.stepInfo[i];
+        info.baseStep = previous.name;
+        info.localLoads = step.loads.size();
+        info.localBoundaries = step.boundaries.size();
+        info.replaceLoads = keywords.replaceLoads.value_or(false);
+        info.replaceBoundaries = keywords.replaceBoundaries.value_or(false);
         const bool isPerturbation = step.isPerturbation();
         if (!isPerturbation)
-            inheritConditions(step.loads, previous.loads, keywords.replaceLoads.value_or(false));
+            inheritConditions(step.loads, previous.loads, info.replaceLoads);
         // 扰动荷载单独定义，约束位置沿用基准状态，约束值表示相对基准的位移变化。
-        const auto localBoundaryCount = step.boundaries.size();
-        inheritConditions(step.boundaries, previous.boundaries, keywords.replaceBoundaries.value_or(false));
+        inheritConditions(step.boundaries, previous.boundaries, info.replaceBoundaries);
         if (isPerturbation)
-            for (std::size_t j = localBoundaryCount; j < step.boundaries.size(); ++j)
+            for (std::size_t j = info.localBoundaries; j < step.boundaries.size(); ++j)
                 step.boundaries[j].displacement = 0.0;
         const auto *previousOutput = isPerturbation ? perturbation : general;
         if (!keywords.fieldOutput) {
             if (keywords.clearsFieldOutput)
                 step.output.fields = {};
-            else if (previousOutput && previousOutput->type() == step.type())
+            else if (previousOutput && previousOutput->type() == step.type()) {
                 step.output = previousOutput->output;
+                info.inheritedOutputFrom = previousOutput->name;
+            }
         }
         if (step.type() == AnalysisType::Frequency) {
             const auto &fields = step.output.fields;
@@ -912,6 +927,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         }
     }
     if (model.steps.empty()) {
+        result.stepInfo.emplace_back();
         initialConditions.name = "Step-1";
         model.steps.push_back(std::move(initialConditions));
     }

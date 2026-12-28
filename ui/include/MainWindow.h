@@ -1,6 +1,6 @@
 #pragma once
 
-#include "FEModel.h"
+#include "AbaqusInpReader.h"
 #include "StepAnalysis.h"
 #include "vtkBuilder.h"
 
@@ -121,6 +121,7 @@ private:
 
     QAction *openAction_ = nullptr;
     QAction *solveAction_ = nullptr;
+    QAction *stepsAction_ = nullptr;
     QAction *viewResultsAction_ = nullptr;
     QAction *pickNodeAction_ = nullptr;
     QAction *pickElementAction_ = nullptr;
@@ -140,6 +141,8 @@ private:
     QByteArray inputFingerprint_;
     QByteArray displacementFingerprint_;
     FEModel currentModel_;
+    std::vector<AbaqusStepInfo> stepInfo_;
+    std::vector<std::string> importWarnings_;
     ConditionSymbols activeConditions_;
     LoadDisplayMode loadDisplayMode_ = LoadDisplayMode::Hidden;
     vtkSmartPointer<vtkUnstructuredGrid> modelGrid_;

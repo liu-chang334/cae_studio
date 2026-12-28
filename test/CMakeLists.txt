@@ -107,3 +107,17 @@ target_include_directories(ModalSmoke PRIVATE
 target_link_libraries(ModalSmoke PRIVATE CAEMath)
 set_target_properties(ModalSmoke PROPERTIES AUTOMOC OFF)
 add_test(NAME ModalSmoke COMMAND ModalSmoke "${CMAKE_CURRENT_SOURCE_DIR}/../abaqus/modal/modal.inp")
+
+add_executable(StepManagerSmoke
+    StepManagerSmoke.cpp
+    ../ui/include/StepManagerDialog.h
+    ../ui/src/StepManagerDialog.cpp
+    ../ui/src/SolveSettingsDialog.cpp
+    ../ui/src/MinimalUi.cpp
+    ../io/src/AbaqusInpReader.cpp
+    ../resources/icons.qrc)
+target_include_directories(StepManagerSmoke PRIVATE ../ui/include ../io/include ../model/include)
+target_link_libraries(StepManagerSmoke PRIVATE Qt6::Widgets Qt6::Svg)
+add_test(NAME StepManagerSmoke COMMAND StepManagerSmoke "${CMAKE_CURRENT_SOURCE_DIR}/../abaqus")
+set_tests_properties(StepManagerSmoke PROPERTIES ENVIRONMENT
+    "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins;PATH=$<TARGET_FILE_DIR:Qt6::Core>")

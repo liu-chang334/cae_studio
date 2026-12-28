@@ -61,6 +61,8 @@ add_executable(CAEStudio WIN32
   main.cpp
 
   ui/src/MainWindow.cpp
+  ui/src/StepManagerDialog.cpp
+  ui/src/SolveSettingsDialog.cpp
   ui/src/MinimalUi.cpp
   ui/src/MeshViewport.cpp
   resources/icons.qrc
@@ -103,6 +105,7 @@ target_include_directories(CAEStudio PRIVATE
 # 将含有 Q_OBJECT 的头文件加入目标，供 AUTOMOC 扫描
 target_sources(CAEStudio PRIVATE
     ui/include/MainWindow.h
+    ui/include/StepManagerDialog.h
     ui/include/MeshViewport.h
 )
 

@@ -5,6 +5,8 @@
 #include "MeshViewport.h"
 #include "MinimalUi.h"
 #include "PardisoSolver.h"
+#include "SolveSettingsDialog.h"
+#include "StepManagerDialog.h"
 #include "StepResultIO.h"
 #include "vtkBuilder.h"
 
@@ -13,7 +15,6 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialog>
-#include <QDialogButtonBox>
 #include <QDir>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
@@ -88,7 +89,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     updateActionStates();
     setMinimumSize(680, 500);
     resize(1180, 800);
-    appendLog(tr("Ctrl+O 选择工作目录 · Ctrl+0 适应视图 · F5 求解 · Ctrl+R 云图"));
+    appendLog(tr("Ctrl+O 选择工作目录 · Ctrl+0 适应视图 · Ctrl+I 分析步 · F5 求解设置 · Ctrl+R 云图"));
 }
 
 void MainWindow::setupLogWidget() {
@@ -404,7 +405,17 @@ void MainWindow::setupToolPalettes() {
     edgeWaveAction_->setChecked(false);
     connect(edgeWaveAction_, &QAction::toggled, viewport_, &MeshViewport::setEdgeWaveEnabled);
 
-    solveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/solve.svg")), tr("求解"), this);
+    stepsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/analysis-steps.svg")), tr("分析步管理器"), this);
+    stepsAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+I")));
+    stepsAction_->setToolTip(tr("分析步管理器 · Ctrl+I"));
+    addAction(stepsAction_);
+    connect(stepsAction_, &QAction::triggered, this, [this] {
+        playFramesButton_->setChecked(false);
+        StepManagerDialog manager(currentModel_, stepInfo_, modelStepCombo_->currentIndex(), this);
+        connect(&manager, &StepManagerDialog::stepSelected, modelStepCombo_, &QComboBox::setCurrentIndex);
+        manager.exec();
+    });
+    solveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/solve.svg")), tr("求解设置"), this);
     solveAction_->setShortcut(QKeySequence(QStringLiteral("F5")));
     addAction(solveAction_);
     connect(solveAction_, &QAction::triggered, this, &MainWindow::onSolve);
@@ -424,6 +435,7 @@ void MainWindow::setupToolPalettes() {
     selectionPalette_->addActionButton(edgeWaveAction_);
     selectionPalette_->move(24, 72);
     analysisPalette_ = new FloatingToolPalette(tr("求解与后处理"), viewport_);
+    analysisPalette_->addActionButton(stepsAction_);
     analysisPalette_->addActionButton(solveAction_);
     analysisPalette_->addActionButton(viewResultsAction_);
     analysisPalette_->move(70, 72);
@@ -661,6 +673,7 @@ void MainWindow::updateActionStates() {
     const bool hasResultFile = QFileInfo(resultFilePath_).isFile() || QFileInfo(legacyResultPath_).isFile();
     openAction_->setEnabled(!solving_);
     solveAction_->setEnabled(hasFullModel && !solving_);
+    stepsAction_->setEnabled(hasFullModel && !currentModel_.steps.empty());
     viewResultsAction_->setEnabled(hasFullModel && hasResultFile && !solving_);
     pickNodeAction_->setEnabled(hasModel);
     pickElementAction_->setEnabled(hasModel);
@@ -668,7 +681,7 @@ void MainWindow::updateActionStates() {
     showLoadsAction_->setEnabled(hasFullModel);
     showBoundariesAction_->setEnabled(hasFullModel);
     edgeWaveAction_->setEnabled(hasModel);
-    solveAction_->setToolTip(solving_ ? tr("正在求解并保存结果…") : tr("求解并保存结果 · F5"));
+    solveAction_->setToolTip(solving_ ? tr("正在求解并保存结果…") : tr("求解设置 · F5"));
     viewResultsAction_->setChecked(workspace_ == Workspace::Postprocess && componentCombo_->currentIndex() >= 0 &&
                                    contourCheck_->isChecked());
 }
@@ -790,6 +803,8 @@ void MainWindow::onOpenFile() {
         resultFilePath_ = meshOnlyPreview_ ? QString{} : resultBase + QStringLiteral(".results");
         legacyResultPath_ = meshOnlyPreview_ ? QString{} : resultBase + QStringLiteral(".displacement.csv");
         currentModel_ = std::move(readResult.model);  // 保存读取到的模型数据
+        stepInfo_ = std::move(readResult.stepInfo);
+        importWarnings_ = std::move(readResult.warnings);
         modelGrid_ = built.grid;  // 保存构建好的vtk网格数据
         resultGrid_ = nullptr;  // 清除原先保存的结果网格数据
         {
@@ -1071,56 +1086,29 @@ void MainWindow::onSolve() {
         sparseMethod = preferredDirectSolver(currentModel_);
         selectedMethod += sparseMethod == linalg::SparseSolverMethod::Pardiso ? tr(" · MKL PARDISO") : tr(" · Eigen Cholesky");
     }
-    const bool nonlinearStatic = type == AnalysisType::Static && currentModel_.matDatabase.hasPlasticity();
-    if (nonlinearStatic)
-        selectedMethod = tr("增量非线性静力 · Newton · 约化法");
+    playFramesButton_->setChecked(false);
+    SolveSettingsDialog settings(importWarnings_, this);
     if (type == AnalysisType::Static) {
-        QDialog methodDialog(this);  // 局部对话框
-        methodDialog.setWindowTitle(nonlinearStatic ? tr("非线性静力求解") : tr("线性静力求解"));
-        methodDialog.setMinimumWidth(300);
-
-        auto *form = new QFormLayout();
-        QComboBox *methods = nullptr;
-        if (!nonlinearStatic) {
-            methods = new QComboBox(&methodDialog);
-            methods->addItem(tr("约化法"), static_cast<int>(LinearStaticConstraintMethod::Reduction));
-            methods->addItem(tr("乘大数法"), static_cast<int>(LinearStaticConstraintMethod::Penalty));
-            form->addRow(tr("边界条件处理方法"), methods);
-        }
-        enum class SolverChoice { EigenSparse, Pardiso, NativeSparse, Dense };
-        auto *solvers = new QComboBox(&methodDialog);
-        solvers->addItem(tr("稀疏矩阵 · Eigen Cholesky"), static_cast<int>(SolverChoice::EigenSparse));
-        if (!nonlinearStatic && linalg::PardisoSolver::available()) {
-            solvers->addItem(tr("稀疏矩阵 · MKL PARDISO（并行）"), static_cast<int>(SolverChoice::Pardiso));
-            if (preferredDirectSolver(currentModel_) == linalg::SparseSolverMethod::Pardiso)
-                solvers->setCurrentIndex(solvers->findData(static_cast<int>(SolverChoice::Pardiso)));
-        }
-        solvers->addItem(tr("稀疏矩阵 · 自编 PCG"), static_cast<int>(SolverChoice::NativeSparse));
-        solvers->addItem(tr("稠密矩阵 · Cholesky"), static_cast<int>(SolverChoice::Dense));
-        form->addRow(tr("矩阵求解器"), solvers);
-
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &methodDialog);
-        connect(buttons, &QDialogButtonBox::accepted, &methodDialog, &QDialog::accept);  // 点击确定->按钮组发出accepted信号
-        connect(buttons, &QDialogButtonBox::rejected, &methodDialog, &QDialog::reject);  // 点击取消->按钮组发出rejected信号
-
-        auto *layout = new QVBoxLayout(&methodDialog);  // 为对话框创建垂直布局
-        layout->addLayout(form);  // 先放表单
-        layout->addWidget(buttons);  // 再放确认取消按钮组
-        methodDialog.adjustSize();
-        if (methodDialog.exec() != QDialog::Accepted)
-            return;
-        if (methods) {
-            selectedMethod = methods->currentText();
-            constraintMethod = static_cast<LinearStaticConstraintMethod>(methods->currentData().toInt());
-        }
-        const auto solver = static_cast<SolverChoice>(solvers->currentData().toInt());
+        const bool plastic = currentModel_.matDatabase.hasPlasticity();
+        const bool pardiso = !plastic && linalg::PardisoSolver::available();
+        settings.addStaticOptions(plastic, pardiso, pardiso && preferredDirectSolver(currentModel_) == linalg::SparseSolverMethod::Pardiso);
+    } else {
+        settings.setMethodLabel(selectedMethod);
+    }
+    if (settings.exec() != QDialog::Accepted)
+        return;
+    if (type == AnalysisType::Static) {
+        if (settings.usePenalty())
+            constraintMethod = LinearStaticConstraintMethod::Penalty;
+        using SolverChoice = SolveSettingsDialog::SolverChoice;
+        const auto solver = settings.solverChoice();
         if (solver == SolverChoice::Dense)
             matrixStorage = linalg::MatrixStorage::Dense;
         else if (solver == SolverChoice::NativeSparse)
             sparseMethod = linalg::SparseSolverMethod::NativePcg;
         else if (solver == SolverChoice::Pardiso)
             sparseMethod = linalg::SparseSolverMethod::Pardiso;
-        selectedMethod += QStringLiteral(" · ") + solvers->currentText();
+        selectedMethod = settings.staticMethodLabel();
         if (std::any_of(currentModel_.steps.begin(), currentModel_.steps.end(),
                         [](const AnalysisStep &s) { return s.type() == AnalysisType::Frequency; }))
             selectedMethod += tr(" + Lanczos 模态分析");

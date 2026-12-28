@@ -28,7 +28,14 @@ sequenceDiagram
     participant W as 后台任务
     participant S as 求解
     participant IO as 结果持久化
-    U->>UI: 求解<br/>调MainWindow::onSolve()
+    opt 查看分析步
+        U->>UI: Ctrl+I 打开分析步表格
+        UI-->>U: 单击表格行查看该步详情
+    end
+    U->>UI: F5 打开求解设置<br/>调用 MainWindow::onSolve()
+    UI-->>U: 展示求解方法和导入提示
+    U->>UI: 确认求解全部分析步
+    UI->>UI: 校验 INP 文件指纹
     UI-)W: 后台任务<br/>调QtConcurrent::run()
     W->>S: 调solveSteps(model, ...)
     loop 每个分析步完成时
