@@ -10,6 +10,9 @@ namespace linalg {
 class PardisoSolver {
 public:
     static bool available();
+#ifdef _WIN64
+    static bool bundledRuntimeLoaded();
+#endif
     PardisoSolver();
     ~PardisoSolver();
     void factorize(const SparseMatrixX &matrix);

@@ -30,6 +30,44 @@ std::wstring environment(const wchar_t *name) {
     const auto size = GetEnvironmentVariableW(name, value.data(), n);
     return size < n ? value.substr(0, size) : std::wstring{};
 }
+
+std::filesystem::path modulePath(HMODULE module) {
+    std::wstring path(32768, L'\0');
+    const auto size = GetModuleFileNameW(module, path.data(), static_cast<DWORD>(path.size()));
+    return size && size < path.size() ? path.substr(0, size) : std::wstring{};
+}
+
+Runtime loadFrom(const std::filesystem::path &path, bool bundled) {
+    if (!path.is_absolute())
+        return {};
+    constexpr DWORD flags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+    for (const std::wstring suffix : {L".3.dll", L".2.dll"}) {
+        const auto dll = path / (L"mkl_rt" + suffix);
+        if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES ||
+            GetFileAttributesW((path / (L"mkl_core" + suffix)).c_str()) == INVALID_FILE_ATTRIBUTES)
+            continue;
+        // 单一入口库会延迟加载线程层。提前从同一目录加载，确保 OpenMP 不依赖系统 PATH。
+        HMODULE thread = nullptr;
+        if (bundled) {
+            if (GetFileAttributesW((path / L"libiomp5md.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
+                return {};
+            thread = LoadLibraryExW((path / (L"mkl_intel_thread" + suffix)).c_str(), nullptr, flags);
+            if (!thread)
+                return {};
+        }
+        const auto module = LoadLibraryExW(dll.c_str(), nullptr, flags);
+        if (module) {
+            const auto init = reinterpret_cast<Runtime::Init>(GetProcAddress(module, "pardisoinit"));
+            const auto run = reinterpret_cast<Runtime::Run>(GetProcAddress(module, "pardiso"));
+            if (init && run)
+                return {init, run};  // MKL 线程池跨分析步复用，运行库保留到进程退出。
+            FreeLibrary(module);
+        }
+        if (thread)
+            FreeLibrary(thread);
+    }
+    return {};
+}
 #endif
 
 Runtime loadRuntime() {
@@ -38,8 +76,14 @@ Runtime loadRuntime() {
     const auto layer = environment(L"MKL_INTERFACE_LAYER");
     if (!layer.empty() && _wcsicmp(layer.c_str(), L"LP64") != 0)
         return {};
+    const auto threading = environment(L"MKL_THREADING_LAYER");
+    if (!threading.empty() && _wcsicmp(threading.c_str(), L"INTEL") != 0)
+        return {};
     auto dirs = environment(L"CAE_MKL_DIR");
     if (dirs.empty()) {
+        const auto bundled = modulePath(nullptr).parent_path() / L"mkl";
+        if (bundled.is_absolute() && GetFileAttributesW(bundled.c_str()) != INVALID_FILE_ATTRIBUTES)
+            return loadFrom(bundled, true);
         const auto root = environment(L"MKLROOT");
         if (!root.empty())
             dirs = root + L"/bin;" + root + L"/redist/intel64;";
@@ -48,21 +92,8 @@ Runtime loadRuntime() {
     std::wistringstream paths(dirs);
     std::wstring dir;
     while (std::getline(paths, dir, L';')) {
-        const std::filesystem::path path(dir);
-        if (!path.is_absolute())
-            continue;
-        const auto dll = path / L"mkl_rt.2.dll";
-        if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES ||
-            GetFileAttributesW((path / L"mkl_core.2.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
-            continue;
-        const auto module = LoadLibraryExW(dll.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
-        if (!module)
-            continue;
-        const auto init = reinterpret_cast<Runtime::Init>(GetProcAddress(module, "pardisoinit"));
-        const auto run = reinterpret_cast<Runtime::Run>(GetProcAddress(module, "pardiso"));
-        if (init && run)
-            return {init, run};  // MKL 线程池跨分析步复用，运行库保留到进程退出。
-        FreeLibrary(module);
+        if (const auto api = loadFrom(dir, false); api.run)
+            return api;
     }
 #endif
     return {};
@@ -96,6 +127,18 @@ struct PardisoSolver::State {
 };
 
 bool PardisoSolver::available() { return runtime().run != nullptr; }
+
+#ifdef _WIN64
+bool PardisoSolver::bundledRuntimeLoaded() {
+    const auto dir = modulePath(nullptr).parent_path() / L"mkl";
+    for (const auto name : {L"mkl_rt.3.dll", L"mkl_core.3.dll", L"mkl_intel_thread.3.dll", L"libiomp5md.dll"}) {
+        const auto module = GetModuleHandleW(name);
+        if (!module || modulePath(module).parent_path() != dir)
+            return false;
+    }
+    return true;
+}
+#endif
 
 PardisoSolver::PardisoSolver() {
     if (!available())

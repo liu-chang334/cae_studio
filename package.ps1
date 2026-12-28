@@ -1,9 +1,20 @@
 # Run after CMake: Install (Release). Launch CAEStudio.exe from the extracted root.
+param(
+    [switch]$WithMKL,
+    [string]$OneApiRoot = $env:ONEAPI_ROOT
+)
+
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
+if (-not $WithMKL) {
+    Write-Output 'Building the lightweight package without Intel runtimes. Use -WithMKL for standalone PARDISO.'
+}
 
 $build = Join-Path $PSScriptRoot 'build'
 $dist = Join-Path $build 'dist'
+if (Test-Path -LiteralPath (Join-Path $dist 'mkl')) {
+    throw 'Unexpected dist\mkl directory. Install into a clean dist directory before packaging.'
+}
 $required = @(
     'CAEStudio.exe'
     'qt.conf'
@@ -56,16 +67,105 @@ if ($debugDll) {
     throw "Debug DLL found: $($debugDll.FullName). Install Release into a clean dist directory."
 }
 
+function Copy-PardisoRuntime([string]$destination) {
+    $root = $OneApiRoot
+    if (-not $root) {
+        $root = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Intel\oneAPI'
+    }
+    $mkl = Join-Path $root 'mkl\2026.1'
+    $compiler = Join-Path $root 'compiler\2026.1'
+    $docs = Join-Path $compiler 'share\doc\compiler'
+    $redist = Join-Path $docs 'credist.txt'
+    if (-not (Test-Path -LiteralPath $redist -PathType Leaf) -or
+        -not (Select-String -LiteralPath $redist -Pattern '/bin/libiomp5md\.dll\s*$' -Quiet)) {
+        throw "Expected the Intel 2026.1 OpenMP redistribution list at $redist. Check -OneApiRoot."
+    }
+
+    # Keep all CPU dispatch variants, including ones not used by the build machine.
+    $runtime = Join-Path $destination 'mkl'
+    New-Item -ItemType Directory -Path $runtime | Out-Null
+    $components = @('rt', 'core', 'intel_thread', 'vml_cmpt')
+    foreach ($cpu in 'def', 'mc3', 'avx2', 'avx512', 'avx10') {
+        $components += $cpu, "vml_$cpu"
+    }
+    foreach ($component in $components) {
+        $dll = Get-Item -LiteralPath (Join-Path $mkl "bin\mkl_$component.3.dll")
+        if ($dll.VersionInfo.FileVersion -notlike '2026.1.*') {
+            throw "Expected oneMKL 2026.1 at $($dll.FullName)"
+        }
+        Copy-Item -LiteralPath $dll.FullName -Destination $runtime
+    }
+    Copy-Item -LiteralPath (Join-Path $compiler 'bin\libiomp5md.dll') -Destination $runtime
+
+    $licenses = Join-Path $destination 'licenses\Intel'
+    New-Item -ItemType Directory -Path $licenses -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $mkl 'share\doc\mkl\licensing') -Destination (Join-Path $licenses 'oneMKL') -Recurse
+    Copy-Item -LiteralPath (Join-Path $docs 'licensing\c') -Destination (Join-Path $licenses 'compiler') -Recurse
+    Copy-Item -LiteralPath (Join-Path $docs 'licensing\openmp') -Destination (Join-Path $licenses 'OpenMP') -Recurse
+    Copy-Item -LiteralPath $redist -Destination $licenses
+    foreach ($notice in 'oneMKL\license.rtf', 'oneMKL\third-party-programs.txt', 'compiler\LICENSE.rtf', 'OpenMP\third-party-programs.txt') {
+        if ((Get-Item -LiteralPath (Join-Path $licenses $notice)).Length -eq 0) {
+            throw "Empty Intel notice: $notice"
+        }
+    }
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'resources\README-MKL.txt') -Destination $destination
+}
+
+function Test-PardisoPackage([string]$directory) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = Join-Path $directory 'CAEStudio.exe'
+    $start.Arguments = '--check-pardiso'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = 'Hidden'
+    $start.WorkingDirectory = $env:SystemRoot
+    foreach ($key in @($start.EnvironmentVariables.Keys)) {
+        if ($key -match '^(CAE_MKL|MKL|OMP_|KMP_|ONEAPI|QT_)') {
+            $start.EnvironmentVariables.Remove($key)
+        }
+    }
+    $start.EnvironmentVariables['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        if (-not $process.WaitForExit(60000)) {
+            $process.Kill()
+            $process.WaitForExit()
+            throw 'PARDISO check timed out. Rebuild CAEStudio in Release mode.'
+        }
+        if ($process.ExitCode -ne 0) {
+            throw "PARDISO check failed ($($process.ExitCode)). 2=unavailable, 3=incorrect result, 4=non-local DLLs, 5=solver error."
+        }
+        Write-Output 'PARDISO solve passed with packaged oneMKL and Intel OpenMP.'
+    } finally {
+        $process.Dispose()
+    }
+}
+
 # Only publish the archive once compression has finished successfully.
 $timestamp = Get-Date -Format 'yyyyMMdd-HHmmss'
-$archive = Join-Path $build "CAEStudio-win64-$timestamp.zip"
+$variant = if ($WithMKL) { '-mkl' } else { '' }
+$archive = Join-Path $build "CAEStudio-win64$variant-$timestamp.zip"
 $temporary = Join-Path $build ([IO.Path]::GetRandomFileName())
+$stage = $null
 try {
-    [IO.Compression.ZipFile]::CreateFromDirectory($dist, $temporary)
+    $source = $dist
+    if ($WithMKL) {
+        # Keep the regular dist directory free of optional DLLs across successive builds.
+        $stage = New-Item -ItemType Directory -Path (Join-Path $build ([IO.Path]::GetRandomFileName()))
+        $source = Join-Path $stage.FullName 'package'
+        Copy-Item -LiteralPath $dist -Destination $source -Recurse
+        Copy-PardisoRuntime $source
+        Test-PardisoPackage $source
+    }
+    [IO.Compression.ZipFile]::CreateFromDirectory($source, $temporary)
     [IO.File]::Move($temporary, $archive)
 } finally {
     if (Test-Path -LiteralPath $temporary) {
         Remove-Item -LiteralPath $temporary
+    }
+    if ($stage -and $stage.Parent.FullName -eq (Resolve-Path -LiteralPath $build).Path -and
+        (Resolve-Path -LiteralPath $stage.FullName).Path -eq $stage.FullName) {
+        Remove-Item -LiteralPath $stage.FullName -Recurse -Force
     }
 }
 

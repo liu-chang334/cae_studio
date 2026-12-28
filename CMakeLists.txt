@@ -174,6 +174,19 @@ if(WIN32)
     install(CODE [[
         cmake_path(ABSOLUTE_PATH CMAKE_INSTALL_PREFIX NORMALIZE OUTPUT_VARIABLE QT_DEPLOY_PREFIX)
     ]])
+    # 普通 PowerShell 没有开发者终端的环境变量。让 windeployqt 也能找到
+    # 当前 VS 的 VC++ 安装程序和 Windows SDK 的 DirectX 编译器。
+    if(MSVC AND EXISTS "${CMAKE_GENERATOR_INSTANCE}/VC/Redist")
+        install(CODE "set(ENV{VCINSTALLDIR} \"${CMAKE_GENERATOR_INSTANCE}/VC/\")")
+    endif()
+    if(MSVC AND CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
+        get_filename_component(rc_dir "${CMAKE_RC_COMPILER}" DIRECTORY)
+        get_filename_component(sdk_root "${rc_dir}/../../.." ABSOLUTE)
+        if(EXISTS "${sdk_root}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64/dxcompiler.dll")
+            install(CODE "set(ENV{WindowsSdkDir} \"${sdk_root}/\")
+                          set(ENV{WindowsSDKVersion} \"${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/\")")
+        endif()
+    endif()
     install(SCRIPT "${deploy_script}")
 
     install(CODE "set(bin_manifest [=[${bin_manifest_header}]=])")
