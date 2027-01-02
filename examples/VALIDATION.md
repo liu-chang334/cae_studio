@@ -1,6 +1,6 @@
 # 原生静力分析验收记录
 
-本次验证使用 Windows x64 Release、MSVC 19.44、Qt 6.9.1、VTK 9.5、OCCT 7.9.1 和 Abaqus/Standard 2024。构建、桌面操作和复算命令见 [README](../README.md)。从仓库根目录运行下列命令可查看测试输出，五组同网格输入和场量写入 `build/test/<算例名>/`。
+本轮采用 Windows x64 Release、MSVC、Qt 6.9.1、VTK 9.5 和 OCCT 7.9.1。下文的 Abaqus/Standard 2024 与 ODB 数值保留自历史记录，本轮没有启动商业求解。构建、桌面操作和复算命令见 [README](../README.md)。从仓库根目录运行下列命令可查看测试输出，五组同网格输入和场量写入 `build/test/runs/<独立编号>/<算例名>/`。
 
 ```powershell
 ctest --test-dir build -C Release -V -R '^(Block|Static|Compare|Pressure|Plate|PlateLoad)Smoke$'
@@ -45,7 +45,39 @@ A、B 均采用 mm、N、MPa，力矩单位为 N·mm。长方体尺寸 100 × 50
 
 回读 INP 后使用 Eigen Cholesky 复算，逐分量对照原生结果，U、RF、积分点 S 的差值均小于 1e−10 mm、1e−6 N、1e−7 MPa。
 
-## Abaqus/Standard 同网格核对
+## C 与 D 的原生多载荷回归
+
+采用与 A 相同的块体和两套网格，ν = 0.3。三个负向面各自只限制法向位移，XMin、YMin、ZMin 分别给 U1、U2、U3 指定零。压力为正时指向实体内部。原点矩用未变形坐标计算。C、D 各有一次独立的静力提交。
+
+- [C](C/C.caeproj) 的 XMax 施加 1 MPa，YMax 与 ZMax 共用 Side-YZ 表面并施加 2 MPa。由 F = −pAn 和 M = Σ(x面心 × F面) 得 (−1500, −6000, −10000) N 与 (−160000, 477500, −262500) N·mm。各支承法向反力为 +1500、+6000、+10000 N。均匀正应力 (−1, −2, −2) MPa。由 εi = [σi − ν(σj + σk)] / E 得 (0.2, −1.1, −1.1)/210000。
+- [D](D/D.caeproj) 只将 XMax 压力替换为 U1 = 0.01 mm。ε11 = 0.0001，σ11 = E ε11 + ν(σ22 + σ33) = 19.8 MPa，σ22 = σ33 = −2 MPa，ε22 = ε33 = −7.34/210000。两端 RF1 为 −29700、+29700 N。其余支承仍为 +6000、+10000 N。压力合力 (0, −6000, −10000) N，矩 (−160000, 500000, −300000) N·mm。
+- 两例各节点位移等于各坐标乘对应正应变，所有剪切量为零。20 mm 对应 72 节点、30 单元、240 个积分点。10 mm 对应 264 节点、150 单元、1200 个积分点。Side-YZ 分别有 25、80 个单元面，面积均为 8000 mm²。
+
+| 算例与后端 | r (N) | ρ | 最大 ΔU (mm) | 最大 ΔE | 最大 ΔS (MPa) |
+|---|---:|---:|---:|---:|---:|
+| C20 PCG | 6.1342e-09 | 2.2157e-12 | 1.0447e-15 | 4.8329e-17 | 5.5826e-12 |
+| C20 Eigen | 2.3193e-12 | 8.3775e-16 | 6.7763e-19 | 3.6846e-20 | 3.5527e-15 |
+| D20 PCG | 4.0566e-07 | 5.4588e-12 | 8.6102e-14 | 4.6927e-15 | 7.4154e-10 |
+| D20 Eigen | 5.476e-11 | 7.3689e-16 | 9.541e-18 | 6.573e-19 | 7.4607e-14 |
+| C10 PCG | 9.3726e-09 | 5.6289e-12 | 2.3341e-15 | 1.0523e-16 | 2.0203e-11 |
+| C10 Eigen | 3.5852e-12 | 2.1532e-15 | 5.421e-19 | 4.574e-20 | 7.5495e-15 |
+| D10 PCG | 8.397e-07 | 8.6005e-12 | 1.5368e-13 | 9.9596e-15 | 2.332e-09 |
+| D10 Eigen | 9.5941e-11 | 9.8267e-16 | 1.3878e-17 | 1.2875e-18 | 2.5935e-13 |
+
+表中为 MultiNative 全节点及全部积分点结果。PCG 表示 Native CSR PCG，Eigen 表示 Eigen Cholesky。最大指定面反力误差 4.97341e−7 N，压力合力和力矩最大误差为 1.819e−12 N、5.821e−11 N·mm，平衡最大误差为 4.97341e−7 N、7.25590e−5 N·mm。ΔU、ΔE、ΔS 限值分别为 1e−10、1e−12、1e−6。反力、压力合力、压力矩、合力平衡、矩平衡限值分别为 1e−5、1e−7、1e−7、1e−5、1e−3。MultiCli 对四份独立 INP 复算，最大 ρ 为 8.60050e−12。QuerySmoke 从 CSV 读回 B 中网格端面平均 U1 = −0.0005612453554422264 mm，距参考值 3.69e−18 mm，限值 1e−12 mm。
+
+```powershell
+ctest --test-dir build -C Release -V -R 'MultiCli|Migration|ConditionSmoke|MultiNative|DeckSmoke|ResultStore|QuerySmoke|ProjectRecovery|WorkbenchSmoke'
+$out = New-Item -ItemType Directory -Path ("build/check-" + [guid]::NewGuid())
+foreach ($name in 'C','D') {
+    .\build\Release\cae-solve.exe "examples/$name/$name.inp" "$out/$name.results" native reduction
+    if ($LASTEXITCODE) { throw "CLI $name" }
+    $process = Start-Process .\build\Release\CAEStudio.exe -ArgumentList "--check-recovery examples/$name/$name.caeproj" -WindowStyle Hidden -Wait -PassThru
+    if ($process.ExitCode) { throw "Recovery $name" }
+}
+```
+
+## Abaqus/Standard 同网格核对（历史）
 
 [导出程序](../test/ReferenceDeck.h) 写入相同节点、连接、材料、约束及加载面号，并将 C3D8 积分点转换为 Abaqus 顺序。[对照脚本](../test/compare_plate_odb.py) 读取 Static-1 末帧单精度 ODB，按节点号匹配 U、RF，按单元号和积分点号匹配 S，按字段标签对齐分量。下表为最大绝对差。A 的容差依次为 1e−8 mm、5e−3 N、5e−5 MPa，B 为 1e−9 mm、1e−4 N、1e−5 MPa。
 

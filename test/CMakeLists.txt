@@ -22,14 +22,16 @@ add_test(NAME StepManagerSmoke COMMAND StepManagerSmoke "${CMAKE_CURRENT_SOURCE_
 set_tests_properties(StepManagerSmoke DisplacementResultSmoke PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;QT_PLUGIN_PATH=$<TARGET_FILE_DIR:Qt6::Core>/../plugins;PATH=$<TARGET_FILE_DIR:Qt6::Core>\;$<TARGET_FILE_DIR:VTK::CommonCore>\;${CAE_OCCT_BIN}")
 
-if(MSVC)
-    target_compile_options(C3D8Smoke PRIVATE /UNDEBUG)
-endif()
 function(add_model_smoke target)
     add_executable(${target} ${target}.cpp)
     target_link_libraries(${target} PRIVATE CAEModel)
     set_target_properties(${target} PROPERTIES AUTOMOC OFF)
-    add_test(NAME ${target} COMMAND ${target} ${ARGN})
+    if(target MATCHES "^(StaticSmoke|PlateLoadSmoke)$")
+        add_test(NAME ${target} COMMAND "${CMAKE_COMMAND}" "-Dexe=$<TARGET_FILE:${target}>"
+            "-Dargs=${ARGN}" -P "${CMAKE_CURRENT_SOURCE_DIR}/isolated.cmake")
+    else()
+        add_test(NAME ${target} COMMAND ${target} ${ARGN})
+    endif()
     if(WIN32)
         set_tests_properties(${target} PROPERTIES ENVIRONMENT "PATH=$<TARGET_FILE_DIR:Qt6::Core>\;${CAE_OCCT_BIN}")
     endif()
@@ -40,3 +42,29 @@ add_model_smoke(CompareSmoke "${PROJECT_SOURCE_DIR}/abaqus/job1-static/job1.inp"
 add_model_smoke(PressureSmoke "${PROJECT_SOURCE_DIR}/abaqus/job1-static/job1.inp")
 add_model_smoke(PlateSmoke "${PROJECT_SOURCE_DIR}/examples/plate-with-hole.cspart")
 add_model_smoke(PlateLoadSmoke "${PROJECT_SOURCE_DIR}/examples/plate-with-hole.cspart")
+
+add_model_smoke(MultiCli "$<TARGET_FILE:cae-solve>" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures" "${PROJECT_SOURCE_DIR}/abaqus/modal/modal.inp")
+add_dependencies(MultiCli cae-solve)
+add_model_smoke(Migration "${PROJECT_SOURCE_DIR}/examples/A.caeproj" "${PROJECT_SOURCE_DIR}/examples/B.caeproj" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/A-v2.caeproj" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/B-v2.caeproj")
+add_model_smoke(ConditionSmoke)
+add_model_smoke(MultiNative)
+add_model_smoke(DeckSmoke "$<TARGET_FILE:cae-solve>" "${PROJECT_SOURCE_DIR}/examples")
+add_model_smoke(ResultStore)
+
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_model_smoke(QuerySmoke "${PROJECT_SOURCE_DIR}/examples/B.caeproj" "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verify_query.py")
+
+add_test(NAME ProjectRecovery COMMAND "${Python3_EXECUTABLE}" -X utf8
+    "${CMAKE_CURRENT_SOURCE_DIR}/verify_recovery.py" "$<TARGET_FILE:CAEStudio>"
+    "${PROJECT_SOURCE_DIR}/examples" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures")
+set_tests_properties(ProjectRecovery PROPERTIES TIMEOUT 240 RUN_SERIAL TRUE)
+
+# Keep assertions in Release for all test translation units.
+get_property(smoke_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(t IN LISTS smoke_targets ITEMS WorkbenchSmoke NativeSmoke)
+    if(MSVC)
+        target_compile_options(${t} PRIVATE /UNDEBUG)
+    else()
+        target_compile_options(${t} PRIVATE -UNDEBUG)
+    endif()
+endforeach()

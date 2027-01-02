@@ -16,8 +16,10 @@
 #include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPushButton>
 #include <QSaveFile>
+#include <QScrollBar>
 #include <QSet>
 #include <QSignalBlocker>
 #include <QToolBar>
@@ -93,7 +95,7 @@ PartModule::PartModule(QWidget *parent) : QWidget(parent) {
     new_->setShortcut(QKeySequence::New);
     load_->setShortcut(QKeySequence("Ctrl+Shift+O"));
     save_->setShortcut(QKeySequence::Save);
-    create_ = action("part", tr("创建部件…"), [this] { editBase(0); });
+    create_ = action("part", tr("创建部件…"), [this] { editBase(3); });
     create_->setShortcut(QKeySequence("Ctrl+P"));
     block_ = action("block", tr("长方体…"), [this] { editBase(0); });
     cylinder_ = action("cylinder", tr("圆柱体…"), [this] { editBase(1); });
@@ -116,8 +118,6 @@ PartModule::PartModule(QWidget *parent) : QWidget(parent) {
     auto *main = new QHBoxLayout(this);
     main->setContentsMargins(0, 0, 0, 0);
     main->setSpacing(0);
-    main->addWidget(makeModuleToolbox(
-        {{tr("部件"), {create_, properties_}}, {tr("实体"), {block_, cylinder_, sphere_, hole_}}, {tr("特征"), {edit_, remove_}}}));
     view_ = new PartViewport(this);
     view_->setObjectName("PartViewport");
     view_->setAccessibleName(tr("几何视口"));
@@ -128,44 +128,12 @@ PartModule::PartModule(QWidget *parent) : QWidget(parent) {
     caption_->setTextFormat(Qt::PlainText);
     caption_->setAttribute(Qt::WA_TransparentForMouseEvents);
     caption_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    caption_->setStyleSheet("color: #e1ebf7; background:transparent; font-weight:600;");
+    caption_->setStyleSheet("color: #224466; background:transparent; font-weight:600;");
     overlay->addWidget(caption_);
-    overlay->addStretch();
-    welcome_ = new QWidget;
-    auto *start = new QVBoxLayout(welcome_);
-    start->setSpacing(10);
-    auto *symbol = new QLabel;
-    symbol->setPixmap(icon("part").pixmap(60, 60));
-    symbol->setAlignment(Qt::AlignCenter);
-    start->addWidget(symbol);
-    auto *heading = new QLabel(tr("创建第一个部件"));
-    heading->setStyleSheet("color:white;font-size:18px;font-weight:600;");
-    start->addWidget(heading, 0, Qt::AlignCenter);
-    auto *buttons = new QHBoxLayout;
-    buttons->setSpacing(8);
-    for (auto *a : {block_, cylinder_, sphere_}) {
-        auto *button = new QToolButton;
-        button->setDefaultAction(a);
-        button->setText(bases.at(buttons->count()));
-        button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        button->setIconSize(QSize(23, 23));
-        button->setCursor(Qt::PointingHandCursor);
-        button->setStyleSheet("QToolButton{background:#e1ebf7;border:1px solid #adbed0;border-radius:3px;padding:6px;color:#183655;}"
-                              "QToolButton:hover{background:white;}");
-        buttons->addWidget(button);
-    }
-    start->addLayout(buttons);
-    auto *openInput = new QPushButton(tr("或打开 INP 工作目录   Ctrl+O"));
-    openInput->setCursor(Qt::PointingHandCursor);
-    openInput->setStyleSheet("QPushButton{color:#eef5ff;background:transparent;border:0;padding:4px;}"
-                             "QPushButton:hover{text-decoration:underline;}");
-    connect(openInput, &QPushButton::clicked, this, &PartModule::openInp);
-    start->addWidget(openInput);
-    overlay->addWidget(welcome_, 0, Qt::AlignCenter);
     overlay->addStretch();
     metrics_ = new QLabel;
     metrics_->setAttribute(Qt::WA_TransparentForMouseEvents);
-    metrics_->setStyleSheet("color:#f5f9ff;background:transparent;");
+    metrics_->setStyleSheet("color:#214974;background:transparent;");
     metrics_->setAlignment(Qt::AlignRight);
     metrics_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     overlay->addWidget(metrics_);
@@ -180,10 +148,11 @@ PartModule::PartModule(QWidget *parent) : QWidget(parent) {
         metrics_->setText(info);
         emit message(info);
     });
-    const QStringList names = {tr("等轴测"), tr("前视"), tr("俯视"), tr("右视")};
-    const QStringList keys = {"iso", "front", "top", "right"};
-    for (int i = 0; i < 4; ++i)
-        directions_ << action(keys[i], names[i], [this, i] { view_->orient(i); });
+    const QStringList names = {tr("等轴测"),      tr("前视"),        tr("俯视"),       tr("右视 · XMax"),
+                               tr("左视 · XMin"), tr("后视 · YMax"), tr("仰视 · ZMin")};
+    const QStringList keys = {"iso", "front", "top", "right", "left", "back", "bottom"};
+    for (int i = 0; i < keys.size(); ++i)
+        directions_ << action(keys[i], names[i], [this, i] { emit orientRequested(i); });
 }
 
 void PartModule::createMenus(QMenu *file, QMenu *edit, QMenu *part, QMenu *shape, QMenu *view, QToolBar *bar) {
@@ -202,9 +171,8 @@ void PartModule::createMenus(QMenu *file, QMenu *edit, QMenu *part, QMenu *shape
     bar->addActions(directions_);
     commands_ = new QActionGroup(this);
     commands_->setExclusive(false);
-    for (auto *a : {new_, load_, save_, saveAs, undo_, redo_, create_, properties_, block_, cylinder_, sphere_, hole_, edit_, remove_})
-        commands_->addAction(a);
-    for (auto *a : directions_)
+    saveAs->setObjectName("part.saveAs");
+    for (auto *a : {create_, properties_, block_, cylinder_, sphere_, hole_, edit_, remove_})
         commands_->addAction(a);
 }
 
@@ -229,14 +197,16 @@ void PartModule::setupContext(QWidget *row) {
     selector_->setPlaceholderText(tr("尚无部件"));
     layout->addWidget(selector_, 1);
     auto *add = new QToolButton;
+    add->setObjectName("ContextCreatePart");
     add->setDefaultAction(create_);
     add->setIconSize({20, 20});
     layout->addWidget(add);
     layout->addStretch();
-    layout->addWidget(new QLabel(tr("显示")));
+
     auto *style = new QComboBox;
     style->addItems({tr("着色并显示边线"), tr("着色"), tr("三角线框")});
-    layout->addWidget(style);
+    style->setObjectName("PartStyle");
+    style->setParent(row);
     connect(style, &QComboBox::currentIndexChanged, view_, &PartViewport::setStyle);
     connect(selector_, &QComboBox::activated, this, [this](int index) { display(index); });
 }
@@ -244,8 +214,7 @@ void PartModule::setupContext(QWidget *row) {
 void PartModule::fit() { view_->fit(); }
 
 QString PartModule::title() const {
-    return (path_.isEmpty() ? QString("Model-1") : QFileInfo(path_).fileName()) +
-           (history_.isClean() ? QString{} : QStringLiteral(" *"));
+    return (path_.isEmpty() ? QString("Model-1") : QFileInfo(path_).fileName()) + (!dirty() ? QString{} : QStringLiteral(" *"));
 }
 
 QString PartModule::prompt() const {
@@ -262,6 +231,11 @@ void PartModule::setupTree(QTreeWidgetItem *root) {
 void PartModule::refreshTree() {
     auto *tree = root_->treeWidget();
     const QSignalBlocker block(tree);
+    const int scroll = tree->verticalScrollBar()->value();
+    QSet<QString> expanded;
+    for (int i = 0; i < root_->childCount(); ++i)
+        if (root_->child(i)->isExpanded())
+            expanded.insert(root_->child(i)->text(0));
     qDeleteAll(root_->takeChildren());
     root_->setText(0, tr("部件 (%1)").arg(parts_.size()));
     root_->setToolTip(0, tr("双击创建部件"));
@@ -282,10 +256,11 @@ void PartModule::refreshTree() {
             hole->setData(0, Qt::UserRole, i);
             hole->setData(0, Qt::UserRole + 1, h);
         }
-        node->setExpanded(current_ == i);
+        node->setExpanded(current_ == i || expanded.contains(part.name));
     }
     root_->setExpanded(true);
     restoreTreeSelection();
+    tree->verticalScrollBar()->setValue(scroll);
 }
 
 void PartModule::activateTreeItem(QTreeWidgetItem *item, bool edit) {
@@ -317,12 +292,12 @@ void PartModule::treeMenu(QTreeWidgetItem *item, const QPoint &global) {
         activateTreeItem(item, false);
         menu.addActions({edit_, hole_, properties_, remove_});
     }
+    menu.setDefaultAction(item == root_ ? create_ : edit_);
     menu.exec(global);
 }
 
 void PartModule::updateTitle() {
     bool has = current_ >= 0;
-    welcome_->setVisible(!has);
     for (auto *action : {hole_, properties_, edit_})
         action->setEnabled(has);
     remove_->setEnabled(has && feature_ != -2);
@@ -373,6 +348,35 @@ void PartModule::editBase(int base) {
         do {
             part.name = QString("Part-%1").arg(++n);
         } while (duplicate(part.name));
+    }
+    if (base == 3) {
+        QDialog first(this);
+        first.setObjectName("CreatePart");
+        auto *settings = formFor(first, tr("创建部件"));
+        auto *input = new QLineEdit(part.name);
+        input->setMaxLength(64);
+        input->setObjectName("PartName");
+        input->selectAll();
+        settings->addRow(tr("名称"), input);
+        settings->addRow(tr("建模空间"), new QLabel(tr("三维 · 可变形实体")));
+        auto *type = new QComboBox;
+        for (int i = 0; i < bases.size(); ++i)
+            type->addItem(icon(icons[i]), bases[i], i);
+        settings->addRow(tr("基体"), type);
+        first.findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Ok)->setText(tr("继续…"));
+        while (true) {
+            if (first.exec() != QDialog::Accepted) {
+                delete name;
+                return;
+            }
+            part.name = input->text().trimmed();
+            if (!part.name.isEmpty() && !duplicate(part.name))
+                break;
+            QMessageBox::warning(this, tr("名称无效"), tr("请填写不重复的部件名称。"));
+        }
+        base = type->currentData().toInt();
+        dialog.setWindowTitle(tr("编辑基体参数"));
+        name->setReadOnly(true);
     }
     name->setText(part.name);
     form->addRow(tr("名称"), name);
@@ -434,14 +438,49 @@ void PartModule::editHole(int index) {
     const auto hole = index < 0 ? cad::Hole{box ? p.length / 2 : 0, box ? p.width / 2 : 0, size / 5} : p.holes.at(index);
     QDialog dialog(this);
     auto *form = formFor(dialog, index < 0 ? tr("切除通孔") : tr("编辑通孔"));
+    form->addRow(tr("目标部件"), new QLabel(part.name));
     form->addRow(tr("切除方向"), new QLabel(tr("沿 Z 轴 · 贯穿全部")));
     auto *x = dimension(form, tr("孔心 X"), hole.x, true);
     auto *y = dimension(form, tr("孔心 Y"), hole.y, true);
     auto *r = dimension(form, tr("半径"), hole.radius);
+    x->setObjectName("HoleX");
+    r->setObjectName("HoleRadius");
     form->addRow(new QLabel(box ? tr("基体范围    X  0 – %1    Y  0 – %2").arg(number(p.length), number(p.width))
                                 : tr("基体投影    圆心 (0, 0)    半径 %1").arg(number(p.radius))));
-    if (index < 0)
+    auto *preview = new QLabel;
+    form->addRow(preview);
+    auto draw = [=] {
+        QPixmap pixmap(310, 142);
+        pixmap.fill(QColor("#f6f9fc"));
+        QPainter paint(&pixmap);
+        paint.setRenderHint(QPainter::Antialiasing);
+        double w = box ? p.length : 2 * p.radius, h = box ? p.width : 2 * p.radius;
+        double k = std::min(260 / w, 98 / h);
+        QRectF outline((310 - w * k) / 2, 8, w * k, h * k);
+        paint.setBrush(QColor("#c1d7ea"));
+        paint.setPen(QColor("#295079"));
+        if (box)
+            paint.drawRect(outline);
+        else
+            paint.drawEllipse(outline);
+        auto center = box ? outline.bottomLeft() : outline.center();
+        center += QPointF(x->value() * k, -y->value() * k);
+        paint.setBrush(Qt::white);
+        paint.setPen(QPen(QColor("#bd5220"), 1.6));
+        paint.drawEllipse(center, r->value() * k, r->value() * k);
+        paint.drawLine(center - QPointF(4, 0), center + QPointF(4, 0));
+        paint.drawLine(center - QPointF(0, 4), center + QPointF(0, 4));
+        paint.drawText(12, 132, QString("XY   (%1, %2)   R %3   ⊙ +Z").arg(x->value()).arg(y->value()).arg(r->value()));
+        paint.end();
+        preview->setPixmap(pixmap);
+    };
+    for (auto *field : {x, y, r})
+        connect(field, &QDoubleSpinBox::valueChanged, &dialog, draw);
+    draw();
+    if (index < 0) {
+        part.hole = QUuid::createUuid().toString(QUuid::Id128);
         p.holes.emplace_back(hole);
+    }
     const int selected = index < 0 ? int(p.holes.size()) - 1 : index;
     while (dialog.exec() == QDialog::Accepted) {
         p.holes[selected] = {x->value(), y->value(), r->value()};
@@ -462,7 +501,17 @@ void PartModule::editFeature() {
 }
 
 void PartModule::commit(Part part, bool append, int feature, const QString &operation) {
-    part.solid = std::make_shared<cad::Solid>(cad::build(part.params));
+    auto same = [](const cad::Parameters &a, const cad::Parameters &b) {
+        return a.base == b.base && a.length == b.length && a.width == b.width && a.height == b.height && a.radius == b.radius &&
+               a.holes.size() == b.holes.size() && std::equal(a.holes.begin(), a.holes.end(), b.holes.begin(), [](auto &x, auto &y) {
+                   return x.x == y.x && x.y == y.y && x.radius == y.radius;
+               });
+    };
+    if (!append && same(part.params, parts_[current_].params)) {
+        if (part.name == parts_[current_].name)
+            return;
+    } else
+        part.solid = std::make_shared<cad::Solid>(cad::build(part.params));
     auto parts = parts_;
     if (append)
         parts.append(part);
@@ -472,13 +521,14 @@ void PartModule::commit(Part part, bool append, int feature, const QString &oper
 }
 
 void PartModule::apply(Parts parts, int index, int feature, const QString &operation) {
-    history_.push(new Change(
-        operation, [this, old = parts_, oldIndex = current_, previous = feature_, parts, index, feature, operation](bool forward) {
-            parts_ = forward ? parts : old;
-            display(forward ? index : oldIndex, forward ? feature : previous);
-            emit message((forward ? operation : tr("撤销%1").arg(operation)) +
-                         (current_ < 0 ? QString{} : "    " + parts_.at(current_).name));
-        }));
+    history_.push(new Change(operation, [this, before = partState_, after = ++serial_, old = parts_, oldIndex = current_,
+                                         previous = feature_, parts, index, feature, operation](bool forward) {
+        partState_ = forward ? after : before;
+        parts_ = forward ? parts : old;
+        display(forward ? index : oldIndex, forward ? feature : previous);
+        emit message((forward ? operation : tr("撤销%1").arg(operation)) +
+                     (current_ < 0 ? QString{} : "    " + parts_.at(current_).name));
+    }));
 }
 
 void PartModule::removeFeature() {
@@ -486,6 +536,9 @@ void PartModule::removeFeature() {
         return;
     if (feature_ >= 0) {
         auto part = parts_.at(current_);
+        if (allowRemoval && !allowRemoval("Hole"))
+            return;
+        part.hole = QUuid::createUuid().toString(QUuid::Id128);
         part.params.holes.erase(part.params.holes.begin() + feature_);
         try {
             commit(part, false, -1, tr("删除通孔"));
@@ -520,8 +573,11 @@ void PartModule::showProperties() {
 }
 
 bool PartModule::confirmClose() {
-    if (confirmProject && !confirmProject()) return false;
-    if (history_.isClean())
+    if (projectOwnsChanges && projectOwnsChanges())
+        return confirmProject();
+    if (confirmProject && !confirmProject())
+        return false;
+    if (!dirty())
         return true;
     auto button = QMessageBox::question(this, tr("保存修改"), tr("部件文件有未保存的修改，是否保存？"),
                                         QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel, QMessageBox::Save);
@@ -531,7 +587,8 @@ bool PartModule::confirmClose() {
 bool PartModule::save(bool choosePath) {
     QString path = path_;
     if (path.isEmpty() || choosePath) {
-        path = QFileDialog::getSaveFileName(this, tr("保存部件文件"), path.isEmpty() ? "Model-1.cspart" : path, filter);
+        path = QFileDialog::getSaveFileName(
+            this, tr("保存部件文件"), path.isEmpty() ? (directory ? directory() + "/" : QString{}) + "Model-1.cspart" : path, filter);
         if (path.isEmpty())
             return false;
         if (!path.endsWith(".cspart", Qt::CaseInsensitive)) {
@@ -563,16 +620,15 @@ bool PartModule::save(bool choosePath) {
         return false;
     }
     path_ = path;
-    history_.setClean();
+    markSaved();
     emit changed();
     emit message(tr("已保存部件文件 %1").arg(path));
     return true;
 }
 
 void PartModule::open() {
-    if (!confirmClose())
-        return;
-    const auto path = QFileDialog::getOpenFileName(this, tr("打开部件文件"), path_, filter);
+    const auto path =
+        QFileDialog::getOpenFileName(this, tr("打开部件文件"), path_.isEmpty() && directory ? directory() : path_, filter);
     if (path.isEmpty())
         return;
     QFile file(path);
@@ -609,7 +665,8 @@ void PartModule::open() {
             part.solid = std::make_shared<cad::Solid>(cad::build(p));
             parts.append(part);
         }
-        reset(parts, path);
+        if (confirmClose())
+            reset(parts, path);
     } catch (const std::exception &e) {
         QMessageBox::warning(this, tr("无法重建部件文件"), QString::fromUtf8(e.what()));
     }
@@ -619,11 +676,19 @@ void PartModule::reset(Parts parts, const QString &path) {
     emit documentReplaced();
     path_ = path;
     parts_ = std::move(parts);
+    partState_ = savedPart_ = ++serial_;
     history_.clear();
     display(parts_.isEmpty() ? -1 : 0);
     emit message(path_.isEmpty() ? tr("已新建部件文件") : tr("已打开部件文件 %1").arg(path_));
 }
 
-void PartModule::restoreProject(QString name, cad::Parameters p, std::shared_ptr<const cad::Solid> solid) {
-    reset({Part{std::move(name), std::move(p), std::move(solid)}}, {});
+void PartModule::restoreProject(QString name, cad::Parameters p, std::shared_ptr<const cad::Solid> solid, QString owner,
+                                QString hole) {
+    reset({Part{std::move(name), std::move(p), std::move(solid), owner, hole}}, {});
+}
+
+void PartModule::pushEdit(QString label, std::function<void(bool)> apply) { history_.push(new Change(label, std::move(apply))); }
+void PartModule::enableHistory(bool enabled) {
+    undo_->setEnabled(enabled && history_.canUndo());
+    redo_->setEnabled(enabled && history_.canRedo());
 }

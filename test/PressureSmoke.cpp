@@ -1,3 +1,4 @@
+#include "StudyFixture.h"
 #include "AbaqusInpReader.h"
 #include "PressureChecks.h"
 #include <algorithm>
@@ -6,12 +7,8 @@ int main(int argc, char **argv) {
         cad::Parameters cube;
         cube.length = cube.width = cube.height = 1;
         auto grid = cae::blockMesh(cube, 1);
-        cae::Study s;
-        s.pressure = true;
-        s.fixed = "XMin";
-        s.driven = "YMax";
-        s.magnitude = 100;
-        auto m = cae::staticModel(grid, s);
+        auto s=fixtureStudy(true,"YMax",100);
+    auto m = cae::staticModel(grid, s);
         auto f = checkForces(m, {0, -100, 0}, {50, 0, -50});
         near(f.size(), 4);
         for (auto id : m.mesh.nodeSets.at("YMax"))
@@ -68,8 +65,7 @@ int main(int argc, char **argv) {
         for (auto &n : bad.mesh.nodes)
             n.coordinates[2] = 0;
         fail(bad);
-        s.driven = "XMax";
-        s.magnitude = 1;
+        s=fixtureStudy(true);
         for (double h : {20., 10.}) {
             auto a = cae::staticModel(cae::blockMesh({}, h), s);
             checkForces(a, {-1500, 0, 0}, {0, -22500, 37500});

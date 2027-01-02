@@ -8,7 +8,7 @@ Force cross(const Force &a, const Force &b) {
 }
 using Nodes = std::unordered_map<MeshId, Force>;
 using Forces = std::map<MeshId, Force>;
-void triangle(const MeshElement &e, int face, const Nodes &nodes, double p, Forces &f) {
+void triangle(const MeshElement &e, int face, const Nodes &nodes, double p, Forces &f, std::map<MeshId, double> *weights = nullptr) {
     if (e.nodeIds.size() != 4)
         throw std::invalid_argument("Bad tetrahedron");
     const auto local = tetFace(face);
@@ -20,11 +20,14 @@ void triangle(const MeshElement &e, int face, const Nodes &nodes, double p, Forc
     auto n = cross(b, c);
     if (!(std::hypot(n[0], n[1], n[2]) > 0))
         throw std::domain_error("Degenerate pressure triangle");
+    if (weights)
+        for (auto i : local)
+            (*weights)[e.nodeIds[i]] += std::hypot(n[0], n[1], n[2]) / 6;
     for (auto i : local)
         for (int d = 0; d < 3; ++d)
             f[e.nodeIds[i]][d] -= p * n[d] / 6;
 }
-void quad(const MeshElement &e, int face, const Nodes &nodes, double p, Forces &f) {
+void quad(const MeshElement &e, int face, const Nodes &nodes, double p, Forces &f, std::map<MeshId, double> *weights = nullptr) {
     if (e.formulation != ElementFormulation::C3D8 || e.nodeIds.size() != 8)
         throw std::invalid_argument("Pressure requires C3D4 or C3D8");
     const auto local = hexFace(face);
@@ -56,6 +59,8 @@ void quad(const MeshElement &e, int face, const Nodes &nodes, double p, Forces &
             const auto normal = area(u, v);
             for (int i = 0; i < 4; ++i) {
                 const double shape = (1 + r[i] * u) * (1 + s[i] * v) / 4;
+                if (weights)
+                    (*weights)[e.nodeIds[local[i]]] += shape * std::hypot(normal[0], normal[1], normal[2]);
                 auto &force = f[e.nodeIds[local[i]]];
                 for (int d = 0; d < 3; ++d)
                     force[d] -= p * shape * normal[d];
@@ -105,4 +110,25 @@ std::map<MeshId, Force> pressureForces(const FEModel &model, const AnalysisStep 
             if (!std::isfinite(v))
                 throw std::domain_error("Nonfinite pressure force");
     return result;
+}
+
+std::map<MeshId, double> surfaceWeights(const MeshData &mesh, const Surface &faces) {
+    Nodes nodes;
+    for (auto &n : mesh.nodes)
+        nodes.emplace(n.id, n.coordinates);
+    std::unordered_map<MeshId, const MeshElement *> elements;
+    for (auto &e : mesh.elements)
+        elements.emplace(e.id, &e);
+    std::set<std::pair<MeshId, int>> seen;
+    Forces scratch;
+    std::map<MeshId, double> weights;
+    for (auto [id, number] : faces)
+        if (seen.emplace(id, number).second) {
+            auto &e = *elements.at(id);
+            if (e.formulation == ElementFormulation::C3D4)
+                triangle(e, number, nodes, 0, scratch, &weights);
+            else
+                quad(e, number, nodes, 0, scratch, &weights);
+        }
+    return weights;
 }

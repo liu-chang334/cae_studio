@@ -1,7 +1,9 @@
 # Run after CMake: Install (Release). Launch CAEStudio.exe from the extracted root.
 param(
     [switch]$WithMKL,
-    [string]$OneApiRoot = $env:ONEAPI_ROOT
+    [string]$OneApiRoot = $env:ONEAPI_ROOT,
+    [string]$InstallDir,
+    [string]$BuildDir = (Join-Path $PSScriptRoot 'build')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,8 +12,8 @@ if (-not $WithMKL) {
     Write-Output 'Building the lightweight package without Intel runtimes. Use -WithMKL for standalone PARDISO.'
 }
 
-$build = Join-Path $PSScriptRoot 'build'
-$dist = Join-Path $build 'dist'
+$build = (Resolve-Path -LiteralPath $BuildDir).Path
+$dist = if ($InstallDir) { (Resolve-Path -LiteralPath $InstallDir).Path } else { Join-Path $build 'dist' }
 if (Test-Path -LiteralPath (Join-Path $dist 'mkl')) {
     throw 'Unexpected dist\mkl directory. Install into a clean dist directory before packaging.'
 }
@@ -20,6 +22,11 @@ $required = @(
     'cae-solve.exe'
     'examples\A.caeproj'
     'examples\B.caeproj'
+    'examples\A-v2.caeproj'
+    'examples\B-v2.caeproj'
+    'examples\VALIDATION.md'
+    'README.md'
+    'ARCHITECTURE.md'
     'qt.conf'
     'bin\bin.manifest'
     'bin\Qt6Core.dll'
@@ -37,6 +44,13 @@ $required = @(
     'bin\vc_redist.x64.exe'
     'plugins\platforms\qwindows.dll'
 )
+foreach ($case in 'C','D') {
+    $folder = "examples\$case"
+    $required += "$folder\$case.caeproj", "$folder\$case.inp"
+    $data = Get-Content -Raw -Encoding UTF8 -LiteralPath (Join-Path $dist "$folder\$case.caeproj") | ConvertFrom-Json
+    if ($data.version -ne 3 -or $data.result.file -notmatch '^caestudio-[a-f0-9]{32}\.results$') { throw "Missing v3 result reference for $case" }
+    $required += "$folder\$($data.result.file)"
+}
 foreach ($relativePath in $required) {
     $file = Get-Item -LiteralPath (Join-Path $dist $relativePath) -ErrorAction SilentlyContinue
     if (-not $file -or $file.PSIsContainer -or $file.Length -eq 0) {
@@ -68,6 +82,10 @@ $releaseExe = Join-Path $build 'Release\CAEStudio.exe'
 $installedExe = Join-Path $dist 'CAEStudio.exe'
 if ((Get-FileHash -LiteralPath $releaseExe).Hash -ne (Get-FileHash -LiteralPath $installedExe).Hash) {
     throw 'Installed EXE differs from the Release build. Run CMake: Install in Release mode.'
+}
+if ((Get-FileHash -LiteralPath (Join-Path $build 'Release\cae-solve.exe')).Hash -ne
+    (Get-FileHash -LiteralPath (Join-Path $dist 'cae-solve.exe')).Hash) {
+    throw 'Installed CLI differs from the Release build.'
 }
 $debugDll = Get-ChildItem -LiteralPath $dist -Recurse -Filter '*.dll' -File |
     Where-Object { $_.Name -match '^(vtk.*-\d+\.\d+d|Qt6Cored|qwindowsd)\.dll$' } |

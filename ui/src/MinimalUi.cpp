@@ -42,6 +42,9 @@ QWidget *makeModuleToolbox(const QList<ToolGroup> &groups) {
             button->setIconSize(QSize(24, 24));
             button->setFixedSize(32, 32);
             button->setDefaultAction(action);
+            button->setObjectName("tool." + action->objectName());
+            button->setAccessibleName(action->text());
+            button->setFocusPolicy(Qt::StrongFocus);
             grid->addWidget(button, row + i / 2, i % 2);
             ++i;
         }
@@ -72,13 +75,9 @@ QSize SoftCheckBox::sizeHint() const {
     return QSize(fontMetrics().horizontalAdvance(text()) + 28, std::max(24, fontMetrics().height() + 4));
 }
 
-QSize SoftCheckBox::minimumSizeHint() const {
-    return sizeHint();
-}
+QSize SoftCheckBox::minimumSizeHint() const { return sizeHint(); }
 
-bool SoftCheckBox::hitButton(const QPoint &position) const {
-    return rect().contains(position);
-}
+bool SoftCheckBox::hitButton(const QPoint &position) const { return rect().contains(position); }
 
 void SoftCheckBox::paintEvent(QPaintEvent *) {
     QPainter painter(this);
@@ -108,9 +107,7 @@ void SoftCheckBox::paintEvent(QPaintEvent *) {
     painter.drawText(QRect(26, 0, width() - 26, height()), Qt::AlignLeft | Qt::AlignVCenter, text());
 }
 
-PopupTitleBar::PopupTitleBar(const QString &title, QWidget *parent) : QLabel(title, parent) {
-    setCursor(Qt::OpenHandCursor);
-}
+PopupTitleBar::PopupTitleBar(const QString &title, QWidget *parent) : QLabel(title, parent) { setCursor(Qt::OpenHandCursor); }
 
 void PopupTitleBar::mousePressEvent(QMouseEvent *event) {
     if (event->button() == Qt::LeftButton) {

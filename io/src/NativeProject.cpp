@@ -1,4 +1,5 @@
 #include "NativeProject.h"
+#include "ProjectMigration.h"
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -11,13 +12,39 @@ void require(bool ok, const char *message) {
         throw std::invalid_argument(message);
 }
 }  // namespace
-void NativeProject::save(const QString &path) const {
-    require(part.base == cad::Base::Block && part.holes.size() <= 1, "原生工程仅支持长方体或单孔板");
+QJsonObject NativeProject::json() const {
+    QJsonArray regions, conditions;
+    for (auto &r : study.regions)
+        regions.append(QJsonObject{{"id", r.id},
+                                   {"name", r.name},
+                                   {"surface", r.surface},
+                                   {"roles", QJsonArray::fromStringList(r.roles)},
+                                   {"owner", r.owner},
+                                   {"hole", r.hole}});
+    for (auto &c : study.conditions) {
+        QJsonArray u;
+        for (auto v : c.u)
+            u.append(v ? QJsonValue(*v) : QJsonValue(QJsonValue::Null));
+        conditions.append(QJsonObject{{"id", c.id},
+                                      {"name", c.name},
+                                      {"region", c.region},
+                                      {"type", c.type},
+                                      {"initial", c.initial},
+                                      {"u", u},
+                                      {"pressure", c.pressure}});
+    }
+
     QJsonArray holes;
     for (auto &h : part.holes)
         holes.append(QJsonArray{h.x, h.y, h.radius});
     QJsonObject doc{{"format", "CAEStudio"},
-                    {"version", 1},
+                    {"version", 3},
+                    {"material", material},
+                    {"assigned", assigned},
+                    {"materialName", materialName},
+                    {"sectionName", sectionName},
+                    {"instanceName", instanceName},
+                    {"stepName", stepName},
                     {"name", name},
                     {"base", "block"},
                     {"dimensions", QJsonArray{part.length, part.width, part.height}},
@@ -27,18 +54,26 @@ void NativeProject::save(const QString &path) const {
                     {"nu", study.elastic.poissonRatio},
                     {"identityInstance", instance},
                     {"staticStep", step},
-                    {"fixed", QString::fromStdString(study.fixed)},
-                    {"loaded", QString::fromStdString(study.driven)},
-                    {"pressure", study.pressure},
-                    {"MPa", study.magnitude},
-                    {"direction", study.direction},
-                    {"displacement", study.displacement},
+                    {"owner", study.owner},
+                    {"hole", study.hole},
+                    {"regions", regions},
+                    {"conditions", conditions},
                     {"seed", study.seed},
                     {"chord", study.chord},
                     {"meshed", meshed},
+                    {"jobName", jobName},
                     {"backend", backend},
                     {"lastReport", lastReport}};
+    return doc;
+}
+void NativeProject::save(const QString &path, const QJsonObject &ref) const {
+    require(part.base == cad::Base::Block && part.holes.size() <= 1, "原生工程仅支持长方体或单孔板");
+    study.validate();
+    auto doc = json();
+    if (!ref.isEmpty())
+        doc["result"] = ref;
     auto bytes = QJsonDocument(doc).toJson();
+    require(bytes.size() < 1024 * 1024, "工程文件过大");
     QSaveFile f(path);
     if (!f.open(QIODevice::WriteOnly) || f.write(bytes) != bytes.size() || !f.commit())
         throw std::runtime_error(f.errorString().toStdString());
@@ -50,7 +85,8 @@ NativeProject NativeProject::load(const QString &path) {
         throw std::runtime_error(f.errorString().toStdString());
     require(f.size() < 1024 * 1024, "工程文件过大");
     const auto o = QJsonDocument::fromJson(f.readAll()).object();
-    require(o["format"] == "CAEStudio" && o["version"].toInt() == 1 && o["base"] == "block", "工程格式或版本无效");
+    const int version = o["version"].toInt();
+    require(o["format"] == "CAEStudio" && (version >= 1 && version <= 3) && o["base"] == "block", "工程格式或版本无效");
     NativeProject project;
     auto &p = project.part;
     auto &s = project.study;
@@ -78,22 +114,69 @@ NativeProject NativeProject::load(const QString &path) {
     project.section = flag("solidSection");
     project.instance = flag("identityInstance");
     project.step = flag("staticStep");
+    project.material = project.assigned = project.section;
+    if (version >= 2) {
+        project.material = flag("material");
+        project.assigned = flag("assigned");
+        require((!project.section || project.material) && (!project.assigned || project.section), "截面或材料引用无效");
+        auto label = [&](QString key) {
+            auto name = o[key].toString().trimmed();
+            require(!name.isEmpty() && name.size() <= 64, "工程对象名称无效");
+            return name;
+        };
+        project.materialName = label("materialName");
+        project.sectionName = label("sectionName");
+        project.instanceName = label("instanceName");
+        project.stepName = label("stepName");
+        require(project.stepName.compare("Initial", Qt::CaseInsensitive) != 0, "不能用 Initial 命名静力步");
+    }
     project.meshed = flag("meshed");
     s.elastic = {number("E"), number("nu")};
     s.seed = number("seed");
     s.chord = number("chord");
-    s.pressure = flag("pressure");
-    s.magnitude = number("MPa");
-    s.direction = o["direction"].toInt();
-    s.displacement = number("displacement");
     require(s.elastic.youngModulus > 0 && s.elastic.poissonRatio > -1 && s.elastic.poissonRatio < .5, "材料参数无效");
-    require(s.seed > 0 && s.chord > 0 && s.direction >= 1 && s.direction <= 3, "网格或位移参数无效");
-    require(o["fixed"].isString() && o["loaded"].isString(), "工程缺少区域定义，请重新选面");
-    s.fixed = o["fixed"].toString().toStdString();
-    s.driven = o["loaded"].toString().toStdString();
+    require(s.seed > 0 && s.chord > 0, "网格参数无效");
+    if (version < 3)
+        migration::importConditions(o, s, version);
+    else {
+        s.owner = o["owner"].toString();
+        s.hole = o["hole"].toString();
+        require(o["regions"].isArray() && o["conditions"].isArray() && o["jobName"].isString(), "工程对象表无效");
+        for (auto v : o["regions"].toArray()) {
+            auto a = v.toObject();
+            require(a["roles"].isArray() && a["surface"].isBool(), "区域类型无效");
+            cae::Region r{a["id"].toString(),    a["name"].toString(), a["surface"].toBool(), {},
+                          a["owner"].toString(), a["hole"].toString()};
+            for (auto role : a["roles"].toArray())
+                r.roles.append(role.toString());
+            s.regions.append(r);
+        }
+        for (auto v : o["conditions"].toArray()) {
+            auto a = v.toObject();
+            auto u = a["u"].toArray();
+            require(u.size() == 3 && a["initial"].isBool() && a["pressure"].isDouble(), "条件字段无效");
+            cae::Condition c{a["id"].toString(), a["name"].toString(), a["region"].toString(), a["type"].toString(),
+                             a["initial"].toBool()};
+            for (int i = 0; i < 3; ++i) {
+                require(u[i].isNull() || u[i].isDouble(), "位移分量无效");
+                if (!u[i].isNull())
+                    c.u[i] = u[i].toDouble();
+            }
+            c.pressure = a["pressure"].toDouble();
+            s.conditions.append(c);
+        }
+    }
+    s.validate();
+    project.jobName = version == 1 ? "Job-1" : o["jobName"].toString().trimmed();
+    require(project.jobName.size() <= 64, "作业名称无效");
     project.backend = o["backend"].toString();
     project.lastReport = o["lastReport"].toString();
     require(project.backend == "Native CSR PCG" || project.backend == "Eigen Cholesky" || project.backend == "PARDISO",
             "未知静力求解器");
+    if (version == 3 && o.contains("result")) {
+        project.result = o["result"].toObject();
+        if (project.result.empty())
+            project.result.insert("version", -1);
+    }
     return project;
 }

@@ -3,6 +3,9 @@
 #include "MaterialData.h"
 
 #include <cassert>
+#ifdef NDEBUG
+#error C3D8Smoke requires active assertions
+#endif
 #include <cmath>
 #include <iostream>
 #include <stdexcept>

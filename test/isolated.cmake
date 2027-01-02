@@ -1,0 +1,5 @@
+string(RANDOM LENGTH 16 key)
+set(work "${CMAKE_CURRENT_BINARY_DIR}/runs/${key}")
+file(MAKE_DIRECTORY "${work}")
+message(STATUS "Numerical fixtures in ${work}")
+execute_process(COMMAND "${exe}" ${args} WORKING_DIRECTORY "${work}" COMMAND_ERROR_IS_FATAL ANY)

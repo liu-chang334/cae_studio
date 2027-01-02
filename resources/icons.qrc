@@ -12,6 +12,7 @@
     <file alias="iso.svg">icons/iso.svg</file>
     <file alias="front.svg">icons/front.svg</file>
     <file alias="top.svg">icons/top.svg</file>
+    <file alias="left.svg">icons/left.svg</file>
     <file alias="right.svg">icons/right.svg</file>
     <file alias="save.svg">icons/save.svg</file>
     <file alias="undo.svg">icons/undo.svg</file>

@@ -1,5 +1,7 @@
 #include <MainWindow.h>
 #include <QApplication>
+#include <QSettings>
+#include <QTemporaryDir>
 
 #ifdef _WIN64
 #include "PardisoSolver.h"
@@ -33,11 +35,16 @@ int main(int argc, char *argv[]) {
         return checkPardiso();
 #endif
     QApplication app(argc, argv);
-    MainWindow mainWindow;
-
     const auto args = app.arguments();
-    if (args.size() == 3 && args[1] == "--check-project")
-        return mainWindow.checkProject(args[2]);
+    if (args.size() == 3 && (args[1] == "--check-project" || args[1] == "--check-recovery")) {
+        QTemporaryDir settings;
+        if (!settings.isValid())
+            return 10;
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, settings.path());
+        MainWindow check;
+        return check.checkProject(args[2], args[1] == "--check-recovery");
+    }
+    MainWindow mainWindow;
     mainWindow.showMaximized();
     if (args.size() == 2 && args[1].endsWith(".caeproj", Qt::CaseInsensitive))
         mainWindow.loadProject(args[1]);

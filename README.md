@@ -1,21 +1,21 @@
 # CAEStudio 构建与发布（Windows x64）
 
-当前项目使用 Visual Studio 2022（C++ 桌面开发）、CMake 3.21 及以上版本、Qt 6.9.1（MSVC 2022 x64）、VTK 9.5.0 和 Open CASCADE Technology 7.9.1。构建前先安装启用 Qt 6 支持的 VTK 和 OCCT 的 Release x64 动态库。若安装路径不同，请更新 [CMakeLists.txt](CMakeLists.txt) 中的 `CMAKE_PREFIX_PATH`，并用 `-DOpenCASCADE_DIR=D:/3rd/OCCT-install/cmake` 指向包含 `OpenCASCADEConfig.cmake` 的目录。
+当前项目使用 Visual Studio 2022（C++ 桌面开发）、CMake 3.21 及以上版本、Qt 6.9.1（MSVC 2022 x64）、VTK 9.5.0 和 Open CASCADE Technology 7.9.1。构建回归测试还需 Python 3 解释器及标准库，发布版运行无需 Python。构建前先安装启用 Qt 6 支持的 VTK 和 OCCT 的 Release x64 动态库。若安装路径不同，请更新 [CMakeLists.txt](CMakeLists.txt) 中的 `CMAKE_PREFIX_PATH`，并用 `-DOpenCASCADE_DIR=D:/3rd/OCCT-install/cmake` 指向包含 `OpenCASCADEConfig.cmake` 的目录。
 
 ## 创建和编辑部件
 
-启动时主窗口最大化。顶部模块栏提供部件、属性、装配、分析步、载荷、网格、作业、可视化和 INP 导入入口。拖动左侧模型树右边和消息区上方的分隔条可调整大小。
+启动时主窗口最大化。在模型树右边的上下文栏切换模块。菜单和双列工具箱随模块更新，模型和结果共用左侧树区。单击定位，双击或按 Enter 执行默认操作，右键打开对象菜单。拖动树和消息区的分隔条调整比例，重启后恢复。通过 **视图 → 恢复默认布局** 重置。工具组可长按或点箭头展开，选中后保留本次工具。灰色预留命令会提示“暂未实现”。
 
-1. 按 `Ctrl+P` 或双击模型树中的**部件**。输入名称，选择长方体、圆柱体或球体。长方体从原点向正向延伸，圆柱体沿 Z 正方向拉伸，球心在原点。尺寸使用自行约定的一致长度单位。
+1. 按 `Ctrl+P` 或双击模型树中的**部件**。输入名称，选择长方体、圆柱体或球体，点**继续**，核对尺寸并确认。也可从**形状**菜单直接创建。长方体从原点向正向延伸，圆柱体沿 Z 正方向拉伸，球心在原点。尺寸使用自行约定的一致长度单位。
 2. 选择**形状 → 切除通孔**，输入 XY 孔心及半径，沿 Z 轴贯穿整个实体。每个孔必须完全在投影轮廓内，孔之间不能相交或相切。
 3. 双击树中的基体或通孔修改尺寸。右键可删除通孔或整个部件。`Ctrl+Z` 撤销，`Ctrl+Y` 重做。单击实体表面高亮整面并查看面积。**部件 → 几何属性**显示体积、表面积和形心。
 4. `Ctrl+S` 将当前部件列表和特征参数写入 `.cspart` 文件。`Ctrl+Shift+O` 打开 [带孔板样例](examples/plate-with-hole.cspart)，它的体积约为 140575.222，形心为 (50, 25, 15)。
 
-用 `Ctrl+O` 打开已有 INP 工作目录，返回部件模块时保留几何编辑。部件视口的三角片仅用于显示。原生工程和导入模型共用分析视口，切换分析模型后可回到部件重新划网。
+用 **文件 → 打开 INP 工作目录**（`Ctrl+O`）选择只含一个 INP 的文件夹，导入后可从 **模型 → 已导入模型** 返回。顶部**工作目录**只设置文件对话框的起始目录。导入保留部件编辑。部件视口的三角片仅用于显示。原生工程和导入模型共用分析视口，切换分析模型后可回到部件重新划网。
 
 ## 从空工程进行一次线弹性静力分析
 
-在顶部模块框或模型树中选择模块，再点击模块下方的命令。使用 mm、N、MPa 一致单位。可直接通过 **文件 → 打开工程**（`Ctrl+Alt+O`）载入 [A 长方体](examples/A.caeproj) 或 [B 带孔板](examples/B.caeproj)，也可将工程路径作为 CAEStudio.exe 的参数。
+按 `Ctrl+Alt+N` 新建工程。在上下文栏切换模块，从菜单、工具箱或模型树执行命令。使用 mm、N、MPa 一致单位。可直接通过 **文件 → 打开工程**（`Ctrl+Alt+O`）载入 [A 长方体](examples/A.caeproj) 或 [B 带孔板](examples/B.caeproj)，也可将工程路径作为 CAEStudio.exe 的参数。
 
 | 模块 | A 单轴位移 | B 通孔板压力 |
 |---|---|---|
@@ -28,9 +28,30 @@
 | Job 作业 | 默认 Native CSR PCG，点击提交，查看消息区 | 同 A |
 | Visualization 可视化 | 查看 U1、RF1、S11 和 E11 | 查看 U1 和孔边 S11，可拾取单元查看积分点 |
 
-单击实体面可预选区域，也可以在对话框中按几何面名称选择。一个固定面加一个加载面，指定位移和面压力互相替换。当前支持一个长方体或一个带单个 Z 向圆孔的板。圆孔用外切多边形离散，弦高控制孔边顶点向外偏离圆的最大距离。网格上限为 50 万个单元，极端种子、间隙或弦高组合可能被拒绝。显示的应力为节点外推平均值，跨求解器对照使用积分点。
+### 建模和提交顺序
 
-`Ctrl+Alt+S` 保存版本 1 的 `.caeproj`，`Ctrl+Alt+Shift+S` 另存为。保存几何、区域、截面材料、实例、步、载荷、网格参数、后端及最近作业日志。重开已划网的工程时重建网格，提交后再生成结果。材料和载荷修改保留网格，修改几何或种子后需重新划网。`Ctrl+S` 单独保存 `.cspart`。原生提交直接使用内存 FEModel。
+1. 在 **属性 → 材料** 输入 E、ν。到 **截面** 创建均质实体截面，引用材料。选择 **赋予 → 赋予截面**，在视口点击实体，点下方 **完成**，确认截面。取消赋予后仍保留材料和截面。
+2. 切到 **装配 → 实例** 创建恒等实例，再到 **分析步 → 静力步** 在只读的 Initial 后创建 Static-1。
+3. 切到 **载荷 → 边界条件 → 创建边界条件**。保留 BC-Fixed、Initial、Mechanical 和 Symmetry/Antisymmetry/Encastre，点 **继续**。用 **视图 → 左视** 看向 XMin，单击端面，再点 **完成**，确认 ENCASTRE。固定 U1、U2、U3，后续静力步继承。
+4. A 选 **边界条件 → 指定位移**，B 选 **载荷 → 均布面压力**，检查静力步和类型后点 **继续**。用 **视图 → 右视** 单击 XMax，完成选区后填写表中数值。正压力指向内部。替换驱动区域类型需显式确认。可通过各自管理器编辑区域、参数或删除。
+5. 选区时悬停预选，左键替换，点空白清除，也可在底部按面名选择。按 Enter、中键单击或点 **完成** 确认，右键可返回，Esc 取消。按住左键旋转、中键平移，滚轮缩放。多面选择用 Shift 追加，Ctrl 移除。
+6. 在 **网格 → 种子 → 全局种子** 输入尺寸及孔板弦高，先检查离散数量。再点 **网格 → 生成网格** 和 **验证网格**，消息区显示体积、质量和边界计数。网格控制、单元类型显示当前部件支持的方案。
+7. 在 **作业 → 创建作业** 确认 Job-1 和后端，点 **提交作业**，在 **监视** 查看迭代和原系统残差。缺项可在作业管理器双击定位。成功后仍停在作业模块，点 **查看结果**。从结果工具栏选择 U、RF、S、E 及分量，或按 `Ctrl+R` 详细设置。应力云图为节点外推平均，拾取单元可查看积分点。按 `Ctrl+0` 适应窗口。
+8. 用 **Ctrl+Alt+S** 保存 v3 工程，用 **Ctrl+Alt+Shift+S** 另存副本。尚未完成的模型也能保存。v1、v2 打开时迁移，显式保存才更新文件。单独保存 .cspart 不会清除工程修改标记。
+
+### 从三向压力 C 转为混合载荷 D
+
+从 [C 工程](examples/C/C.caeproj) 或 [D 工程](examples/D/D.caeproj) 开始时，直接在 **作业 → 查看结果** 检查已验证的场量。也可按以下过程独立重建。
+
+1. 新建 100 × 50 × 30 的长方体，按上面的步骤创建材料、赋予截面、创建实例和 Static-1。E = 210000 MPa，ν = 0.3。无需创建固定端。
+2. 在 **载荷** 模块用 **工具 → 集合 → 创建集合** 建 Set-X0、Set-Y0、Set-Z0，分别点选 XMin、YMin、ZMin。也可在下方按面名补选。用 **工具 → 表面 → 创建表面** 建 End-X 选 XMax，再建 Side-YZ 选 YMax，转到顶视后按 Shift 点 ZMax。提示为 2 面时按 Enter。区域管理器可预览、重选、改名和检查引用。
+3. 在 **边界条件 → 指定位移** 依次建 BC-X、BC-Y、BC-Z，选择 Initial，各自复用上述集合。继续、确认区域后，分别只给 U1、U2、U3 中的一个填 0。其余留空表示自由。通过 **载荷 → 均布面压力** 建 P-X 和 P-YZ，均在 Static-1 生效，分别选择 End-X、Side-YZ，输入 1、2 MPa。双击树中已有对象编辑。初始条件只允许零值，均匀正压向内，负压反向。
+4. 生成种子 20 的网格。创建 Job-1，在 **作业 → 数据检查** 核对 54 个约束自由度和 31 个压力单元面。双击问题定位。提交后查看结果，选择 **结果 → 区域查询与平衡**，核对当前来源、步帧、区域和变量。Side-YZ 面积 8000 mm²，合力 (0, −6000, −10000) N。全模型按节点和约束方向去重。表格最多预览 500 条，**导出 CSV** 写出全部所选记录。S/E 原值取关联单元积分点，节点外推平均另列。INP 按模型单位查询，静力平衡和约束反力合计限原生模型。
+5. 保存 C。回到作业，用 **写出输入文件** 导出到独立空目录中的 C.inp。写出命令只接受新文件。此子集供 CAEStudio 复读和求解，映射注释记录安全内部名与原对象 ID。可用下方 CLI 命令复算。导入结果时用 Ctrl+O 选择只含这一份 INP 的目录，每套输入与同主名结果放在一起。导入前先保存，切换会卸载原生分析网格。
+6. 在 C 的原生模型中新增集合 Set-X1 选 XMax，建 BC-Drive，选择 Static-1 和 Set-X1，仅填 U1 = 0.01 mm。确认替换 P-X，核对 P-YZ、三个初始约束和原网格仍在。原结果随物理输入变更而过期。再次提交，查 Set-X0、Set-X1 的 RF1 应为 −29700、+29700 N。用**工程另存为**保存 D。C、D 是两次提交，各只有一个求解步。
+7. 移动或备份工程时，连同 JSON 的 result.file 指定的同目录 **caestudio-*.results** 一并复制，最方便的方式是复制整个工程目录。保存成功结果会新建唯一的同伴文件，旧同伴可能保留。缺失、损坏或错配时模型仍可打开，按作业提示重新提交并保存。v1/v2 的历史文本仅供查阅。改几何或种子后需重新划网，改材料、载荷、边界或后端后保留网格并复算。
+
+原生分析限一个长方体或单 Z 向圆孔板、一个截面和恒等实例、一个小变形线弹性静力步、一个可重复提交的作业。允许多个集合、表面、边界条件与互不重复的压力面。圆孔用外切多边形离散，弦高控制孔边顶点向外偏离圆的最大距离。网格上限为 50 万个单元，极端种子、间隙或弦高组合可能被拒绝。多部件、圆柱和球体几何使用 `.cspart`。原生提交直接使用内存 FEModel。
 
 ## 无界面求解和数值复验
 
@@ -51,19 +72,23 @@ ctest --test-dir build/phase/math -C Release -V
 
 压力 INP 子集使用 `*Surface, type=ELEMENT, name=...` 下的显式单元号和 S 面号，以及单个线弹性静力步内 `*Dsload` 下的 `面名, P, 数值`。重复或无效面会报错。暂不支持 `*DLOAD`、压力幅值、耦合压力和压力跨步继承。可直接使用 [B 粗网格 INP](examples/plateB1.inp)。
 
-运行 CTest 后，`StaticSmoke` 和 `PlateLoadSmoke` 分别在 `build/test` 下生成 `blockA1`、`blockA2` 和 `plateB1` 到 `plateB3`。每个目录包含同名 INP 和按 ID 输出的 `native.csv`。具备 Abaqus/Standard 2024 许可的机器可在全新目录运行以下对照。结果的 U、RF 按节点，S 按单元和积分点比较，分量按照 ODB 字段标签排列。
+运行 CTest 后，`StaticSmoke` 和 `PlateLoadSmoke` 分别在 `build/test/runs/<独立编号>` 下生成 `blockA1`、`blockA2` 和 `plateB1` 到 `plateB3`。每个目录包含同名 INP 和按 ID 输出的 `native.csv`。具备 Abaqus/Standard 2024 许可的机器可在全新目录运行以下对照。结果的 U、RF 按节点，S 按单元和积分点比较，分量按照 ODB 字段标签排列。
 
 ```powershell
 $root = (Get-Location).Path
 $check = New-Item -ItemType Directory -Path ("build/phase/abaqus-" + [guid]::NewGuid())
 Push-Location $check.FullName
 try {
+    # 从两条 CTest 的 Numerical fixtures in 日志取得 A、B 各自输出目录，设为 $runA、$runB。
+    $fields = New-Item -ItemType Directory -Path (Join-Path $check.FullName 'fields')
     foreach ($n in 'blockA1','blockA2','plateB1','plateB2','plateB3') {
-        Copy-Item "$root/build/test/$n/$n.inp" .
+        $source = if ($n.StartsWith('block')) { $runA } else { $runB }
+        Copy-Item "$source/$n" $fields.FullName -Recurse
+        Copy-Item "$source/$n/$n.inp" .
         abaqus job=$n cpus=1 interactive
         if ($LASTEXITCODE -ne 0 -or !(Test-Path "$n.odb")) { throw "Abaqus failed for $n" }
     }
-    abaqus python "$root/test/compare_plate_odb.py" "$root/build/test" blockA1 blockA2 plateB1 plateB2 plateB3
+    abaqus python "$root/test/compare_plate_odb.py" $fields.FullName blockA1 blockA2 plateB1 plateB2 plateB3
     if ($LASTEXITCODE -ne 0) { throw "ODB comparison failed" }
 } finally { Pop-Location }
 ```
@@ -72,12 +97,12 @@ try {
 
 ## 桌面交互回归
 
-桌面交互测试需要 OpenGL。可在构建后执行以下命令，在隐藏窗口中测试建模、几何选面、保存重开、模块切换、INP 导入、静力求解和多视口云图。求解使用临时目录中的输入副本。
+CTest 包含 WorkbenchSmoke，需要支持 OpenGL 的 Windows 桌面。自动测试将设置和工程放到独立临时目录。可在构建后执行以下命令，在隐藏窗口中测试建模、几何选面、保存重开、模块切换、INP 导入、静力求解和多视口云图。求解使用临时目录中的输入副本。
 
 ```powershell
 cmake --build build --config Release --target WorkbenchSmoke
-New-Item -ItemType Directory -Path build/phase/part-check -Force
-.\build\Release\WorkbenchSmoke.exe build/phase/part-check abaqus/job1-static examples/plate-with-hole.cspart
+$out = New-Item -ItemType Directory -Path ("build/phase/ui-" + [guid]::NewGuid().ToString("N"))
+.\build\Release\WorkbenchSmoke.exe $out.FullName abaqus/job1-static examples/plate-with-hole.cspart
 ```
 
 ## 使用 VS Code 和 CMake Tools
@@ -92,13 +117,19 @@ New-Item -ItemType Directory -Path build/phase/part-check -Force
 在项目根目录的 PowerShell 中执行以下命令。并行版使用开发机上同一套 Intel oneAPI 2026.1 的 oneMKL 和编译器 OpenMP 运行库。按本机安装位置调整 `-OneApiRoot`。
 
 ```powershell
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -T host=x64
-cmake --build build --config Release --target CAEStudio
-cmake --install build --config Release --prefix build/dist
-.\package.ps1 -WithMKL -OneApiRoot 'D:\Program Files (x86)\Intel\oneAPI'
+$build = "build/v3-" + [guid]::NewGuid().ToString("N")
+cmake -S . -B $build -G "Visual Studio 17 2022" -A x64 -T host=x64
+cmake --build $build --config Release --target ALL_BUILD -- /m:3 /nr:false
+ctest --test-dir $build -C Release --output-on-failure --no-tests=error
+cmake --install $build --config Release --prefix "$build/dist"
+.\package.ps1 -BuildDir $build -InstallDir "$build/dist"
+.\package.ps1 -BuildDir $build -InstallDir "$build/dist" -WithMKL -OneApiRoot 'D:\Program Files (x86)\Intel\oneAPI'
+Get-ChildItem "$build/*.zip" | ForEach-Object { .\test\VerifyRelease.ps1 -BuildDir $build -Archive $_.FullName }
 ```
 
-请分发生成的 `build/CAEStudio-win64-mkl-yyyyMMdd-HHmmss.zip`。脚本在临时目录中加入 CPU 运行库、许可文件及第三方声明，隔离系统搜索路径并实际求解一个线性方程组，核对加载的 DLL 路径后再压缩。原有 `build/dist` 和轻量包都不含 MKL。发布前请查看包内 `licenses/Intel` 下的许可条款。
+已有安装目录需保留时，请用新的 `--prefix`，并向两种打包命令传入相同的 `-InstallDir <目录>`。运行发布自检前还需构建 WorkbenchSmoke。
+
+请分发生成的 `<构建目录>/CAEStudio-win64-mkl-yyyyMMdd-HHmmss.zip`。脚本在临时目录中加入 CPU 运行库、许可文件及第三方声明，隔离系统搜索路径并实际求解一个线性方程组，核对加载的 DLL 路径后再压缩。原有 `build/dist` 和轻量包都不含 MKL。发布前请查看包内 `licenses/Intel` 下的许可条款。
 
 **新机使用**　将 ZIP 完整解压到 Windows x64 电脑。若未安装对应的 Microsoft VC++ x64 运行库，先运行 `bin\vc_redist.x64.exe`。随后启动 `CAEStudio.exe`，无需安装 oneAPI 或配置 PATH。保留与 EXE 同级的 `mkl`、`bin`、`plugins` 目录。在解压目录中也可执行下列自检。
 
@@ -178,9 +209,9 @@ cmake --build build --config Release --target DisplacementResultSmoke
 
 ## 验证解压包
 
-构建 WorkbenchSmoke 后，在仓库根目录执行 `.\test\VerifyRelease.ps1 -Archive <ZIP路径>`。脚本为每次验证创建单独目录，清除子进程中的 Qt 和 Intel 环境变量，PATH 仅保留 Windows 系统路径。先运行解压包中的 CAEStudio 工程自检、命令行静力分析和适用的 PARDISO 自检，再将外部 WorkbenchSmoke 驱动复制进测试目录验证建模、复算和云图。该驱动不随 ZIP 分发。
+构建 WorkbenchSmoke 后，在仓库根目录执行 `.\test\VerifyRelease.ps1 -BuildDir <构建目录> -Archive <ZIP路径>`。脚本为每次验证创建单独目录，清除子进程中的 Qt 和 Intel 环境变量，PATH 仅保留 Windows 系统路径。先运行解压包中的 CAEStudio 工程自检、命令行静力分析和适用的 PARDISO 自检，再将外部 WorkbenchSmoke 驱动复制进测试目录验证建模、复算和云图，覆盖随包 v1、归档 v2、带结果的 v3 样本，以及驱动新保存的 v3 A/B/C/D、独立回算、损坏降级、CSV 和双视口。该驱动不随 ZIP 分发。
 
-在解压根目录也可以运行 `(Start-Process .\CAEStudio.exe -ArgumentList '--check-project examples\B.caeproj' -WindowStyle Hidden -Wait -PassThru).ExitCode`。返回 0 表示资源、工程、求解后端、自由度残差和 U、RF、S 云图检查成功。10–14 分别表示工程或资源、提交、作业、后端或残差、结果显示失败。
+在解压根目录也可以运行 `(Start-Process .\CAEStudio.exe -ArgumentList '--check-project examples\B.caeproj' -WindowStyle Hidden -Wait -PassThru).ExitCode`。返回 0 表示资源、工程、求解后端、自由度残差和 U、RF、S、E 云图检查成功。10–14 分别表示工程或资源、提交、作业、后端或残差、结果显示失败。用 `--check-recovery examples\C\C.caeproj` 只读检查，成功为 0，无有效结果为 15，意外启动求解为 16。
 
 ## 运行发布版
 

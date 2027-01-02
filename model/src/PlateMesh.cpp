@@ -43,7 +43,14 @@ int divisions(double length, double h) {
 }
 // Split the plane at a square around the hole. Each boundary segment belongs
 // to one strip or rectangle and cannot be crossed by a triangle diagonal.
-Plane triangulate(const cad::Parameters &p, double seed, double chord, int nz) {
+struct Plan {
+    int nx0, nx1, ny0, ny1, nx, ny, n, radial;
+    double half, radius;
+    std::size_t elements;
+};
+Plan plan(const cad::Parameters &p, double seed, double chord, int nz) {
+    if (p.base != cad::Base::Block || p.holes.size() != 1 || !(seed > 0 && chord > 0))
+        throw std::invalid_argument("Expected a single through hole and positive seeds");
     const auto [x, y, r] = p.holes.front();
     const double gap = std::min({x, y, p.length - x, p.width - y}) - r;
     if (!(gap > 1e-6 && r > 0))
@@ -60,6 +67,12 @@ Plane triangulate(const cad::Parameters &p, double seed, double chord, int nz) {
     const auto quads = std::int64_t(nx) * ny - std::int64_t(n) * n + 4LL * n * radial;
     if (quads * 6 * nz > 500000 || std::int64_t(nx + 1) * (ny + 1) > 1000000)
         throw std::length_error("Plate mesh too large (limit 500000 tetrahedra)");
+    return {nx0, nx1, ny0, ny1, nx, ny, n, radial, half, radius, std::size_t(quads * 6 * nz)};
+}
+Plane triangulate(const cad::Parameters &p, double seed, double chord, int nz) {
+    const auto [x, y, r] = p.holes.front();
+    const double pi = std::acos(-1.);
+    const auto [nx0, nx1, ny0, ny1, nx, ny, n, radial, half, radius, elements] = plan(p, seed, chord, nz);
     auto coord = [&](int i, int a, int b, double center, double length) {
         if (i <= a)
             return (center - half) * (double(i) / a);
@@ -122,6 +135,11 @@ double signedVolume(const cad::Point &a, cad::Point b, cad::Point c, cad::Point 
     return (b[0] * (c[1] * d[2] - c[2] * d[1]) + b[1] * (c[2] * d[0] - c[0] * d[2]) + b[2] * (c[0] * d[1] - c[1] * d[0])) / 6.;
 }
 }  // namespace
+SeedPreview previewPlate(const cad::Parameters &p, double seed, double chord) {
+    auto nz = divisions(p.height, seed);
+    auto layout = plan(p, seed, chord, nz);
+    return {layout.nx, layout.ny, nz, layout.n * 4, layout.elements};
+}
 PartMesh plateMesh(const cad::Solid &solid, double seed, double chord) {
     if (!(seed > 0 && chord > 0 && std::isfinite(seed) && std::isfinite(chord)))
         throw std::invalid_argument("Invalid plate seed or chord tolerance");

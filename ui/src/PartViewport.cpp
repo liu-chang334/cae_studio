@@ -40,9 +40,7 @@ PartViewport::PartViewport(QWidget *parent)
     vtkNew<vtkGenericOpenGLRenderWindow> window;
     setRenderWindow(window);
     window->AddRenderer(renderer_);
-    renderer_->GradientBackgroundOn();
-    renderer_->SetBackground(0.36, 0.48, 0.63);
-    renderer_->SetBackground2(0.095, 0.16, 0.285);
+    renderer_->SetBackground(1, 1, 1);
     vtkNew<vtkLightKit> lighting;
     lighting->SetKeyLightIntensity(0.84);
     lighting->SetKeyLightAngle(42, -25);
@@ -50,7 +48,7 @@ PartViewport::PartViewport(QWidget *parent)
     renderer_->GetActiveCamera()->ParallelProjectionOn();
     vtkNew<vtkAxesActor> axes;
     for (auto *label : {axes->GetXAxisCaptionActor2D(), axes->GetYAxisCaptionActor2D(), axes->GetZAxisCaptionActor2D()}) {
-        label->GetCaptionTextProperty()->SetColor(1., 1., 1.);
+        label->GetCaptionTextProperty()->SetColor(.14, .20, .26);
         label->GetCaptionTextProperty()->ShadowOff();
     }
     axes_->SetOrientationMarker(axes);
@@ -59,6 +57,8 @@ PartViewport::PartViewport(QWidget *parent)
     axes_->SetViewport(0.01, 0.02, 0.16, 0.21);
     axes_->SetEnabled(1);
     axes_->InteractiveOff();
+    setMouseTracking(true);
+    setFocusPolicy(Qt::StrongFocus);
     orient(0);
 }
 
@@ -71,7 +71,8 @@ void PartViewport::showSolid(const cad::Solid *solid) {
     renderer_->RemoveAllViewProps();
     faces_.clear();
     edges_ = nullptr;
-    selected_ = -1;
+    selected_ = hover_ = -1;
+    query_.clear();
     if (!solid) {
         renderWindow()->Render();
         return;
@@ -133,7 +134,7 @@ void PartViewport::setStyle(int index) {
     if (edges_) {
         edges_->SetVisibility(index != 1);
         if (index == 2)
-            edges_->GetProperty()->SetColor(0.86, 0.94, 1.0);
+            edges_->GetProperty()->SetColor(0.18, 0.32, 0.52);
         else
             edges_->GetProperty()->SetColor(0.045, 0.09, 0.14);
     }
@@ -162,6 +163,16 @@ void PartViewport::orient(int direction) {
         camera->SetPosition(0, 0, 1);
         camera->SetViewUp(0, 1, 0);
         break;
+    case 5:
+        camera->SetPosition(0, 1, 0);
+        break;
+    case 6:
+        camera->SetPosition(0, 0, -1);
+        camera->SetViewUp(0, 1, 0);
+        break;
+    case 4:
+        camera->SetPosition(-1, 0, 0);
+        break;
     case 3:
         camera->SetPosition(1, 0, 0);
         break;
@@ -183,37 +194,110 @@ void PartViewport::resizeEvent(QResizeEvent *event) {
     aspectFit_ = fit;
 }
 
-void PartViewport::selectFace(int index) {
-    if (selected_ >= 0)
-        faces_[selected_]->GetProperty()->SetColor(0.68, 0.81, 0.91);
-    selected_ = index >= 0 && index < int(faces_.size()) ? index : -1;
-    if (selected_ >= 0)
-        faces_[selected_]->GetProperty()->SetColor(1.0, 0.64, 0.12);
+void PartViewport::repaintFaces() {
+    for (int i = 0; i < int(faces_.size()); ++i) {
+        auto *prop = faces_[i]->GetProperty();
+        if (i == selected_ || query_.contains(i) || (body_ && selected_ >= 0))
+            prop->SetColor(1., .60, .08);
+        else if (i == hover_ || (body_ && hover_ >= 0))
+            prop->SetColor(.20, .88, .76);
+        else
+            prop->SetColor(.68, .81, .91);
+    }
     renderWindow()->Render();
+}
+void PartViewport::selectFaces(QSet<int> faces) {
+    query_ = std::move(faces);
+    selected_ = query_.isEmpty() ? -1 : *query_.begin();
+    repaintFaces();
     emit faceSelected(selected_);
 }
-
-void PartViewport::mousePressEvent(QMouseEvent *event) {
-    press_ = event->position().toPoint();
-    click_ = event->button() == Qt::LeftButton;
-    QVTKOpenGLNativeWidget::mousePressEvent(event);
+void PartViewport::selectFace(int index) {
+    query_.clear();
+    selected_ = index >= 0 && index < int(faces_.size()) ? index : -1;
+    repaintFaces();
+    emit faceSelected(selected_);
 }
-
-void PartViewport::mouseMoveEvent(QMouseEvent *event) {
-    if ((event->position().toPoint() - press_).manhattanLength() >= QApplication::startDragDistance())
-        click_ = false;
-    QVTKOpenGLNativeWidget::mouseMoveEvent(event);
+void PartViewport::setSelecting(bool active, bool body) {
+    selecting_ = active;
+    body_ = active && body;
+    hover_ = -1;
+    repaintFaces();
 }
-
-void PartViewport::mouseReleaseEvent(QMouseEvent *event) {
-    QVTKOpenGLNativeWidget::mouseReleaseEvent(event);
-    if (!click_ || event->button() != Qt::LeftButton || faces_.empty())
-        return;
-    click_ = false;
+void PartViewport::leaveEvent(QEvent *event) {
+    if (hover_ != -1) {
+        hover_ = -1;
+        repaintFaces();
+    }
+    QVTKOpenGLNativeWidget::leaveEvent(event);
+}
+int PartViewport::hit(QMouseEvent *event) {
     vtkNew<vtkCellPicker> picker;
     picker->SetTolerance(0.0005);
     const double scale = effectiveDevicePixelRatio();
     picker->Pick(event->position().x() * scale, renderWindow()->GetSize()[1] - 1 - event->position().y() * scale, 0, renderer_);
     const auto hit = std::find_if(faces_.begin(), faces_.end(), [&](const auto &a) { return a.GetPointer() == picker->GetActor(); });
-    selectFace(hit == faces_.end() ? -1 : int(hit - faces_.begin()));
+    return hit == faces_.end() ? -1 : int(hit - faces_.begin());
+}
+void PartViewport::mousePressEvent(QMouseEvent *event) {
+    press_ = event->position().toPoint();
+    click_ = true;
+    if (selecting_ && event->button() == Qt::RightButton)
+        return;
+    QVTKOpenGLNativeWidget::mousePressEvent(event);
+}
+void PartViewport::mouseMoveEvent(QMouseEvent *event) {
+    if ((event->position().toPoint() - press_).manhattanLength() >= QApplication::startDragDistance())
+        click_ = false;
+    if (!event->buttons() && !faces_.empty()) {
+        int next = hit(event);
+        if (hover_ != next) {
+            hover_ = next;
+            repaintFaces();
+        }
+    }
+    QVTKOpenGLNativeWidget::mouseMoveEvent(event);
+}
+void PartViewport::mouseReleaseEvent(QMouseEvent *event) {
+    if (!(selecting_ && event->button() == Qt::RightButton))
+        QVTKOpenGLNativeWidget::mouseReleaseEvent(event);
+    if (!click_ || (event->position().toPoint() - press_).manhattanLength() >= QApplication::startDragDistance())
+        return;
+    click_ = false;
+    if (selecting_ && event->button() == Qt::MiddleButton) {
+        emit confirmPick();
+        return;
+    }
+    if (selecting_ && event->button() == Qt::RightButton) {
+        emit contextPick(event->globalPosition().toPoint());
+        return;
+    }
+    if (event->button() != Qt::LeftButton || faces_.empty())
+        return;
+    int index = hit(event);
+    if (!body_ && index >= 0 && (event->modifiers() & (Qt::ShiftModifier | Qt::ControlModifier))) {
+        if (selected_ >= 0)
+            query_.insert(selected_);
+        if (event->modifiers() & Qt::ControlModifier)
+            query_.remove(index);
+        else
+            query_.insert(index);
+        selected_ = query_.isEmpty() ? -1 : query_.contains(index) ? index : *query_.begin();
+        repaintFaces();
+        emit faceSelected(selected_);
+        return;
+    }
+    selectFace(index);
+}
+
+void PartViewport::keyPressEvent(QKeyEvent *event) {
+    if (selecting_ && event->key() == Qt::Key_Escape) {
+        emit cancelPick();
+        return;
+    }
+    if (selecting_ && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        emit confirmPick();
+        return;
+    }
+    QVTKOpenGLNativeWidget::keyPressEvent(event);
 }

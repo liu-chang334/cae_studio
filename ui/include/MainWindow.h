@@ -1,19 +1,23 @@
 #pragma once
 
 #include "AbaqusInpReader.h"
+#include "NativeResults.h"
 #include "StepAnalysis.h"
-#include "NativeProject.h"
 #include "vtkBuilder.h"
 
 #include <QByteArray>
 #include <QList>
 #include <QMainWindow>
+#include <QMap>
+#include <QSet>
 #include <QString>
+#include <vtkActor.h>
 #include <vtkSmartPointer.h>
 #include <vtkUnstructuredGrid.h>
 
 #include <optional>
 
+class QBoxLayout;
 class QAction;
 class QCheckBox;
 class QComboBox;
@@ -42,7 +46,7 @@ public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override = default;
     bool loadProject(const QString &path);
-    int checkProject(const QString &path);
+    int checkProject(const QString &path, bool restoreOnly = false);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -58,6 +62,22 @@ private slots:
     /// @brief 更新结果显示
     void updateResultDisplay();
 
+public:
+    enum Module {
+        Part = 10,
+        Property = 20,
+        Assembly = 30,
+        Step = 40,
+        Interaction = 45,
+        Load = 50,
+        Mesh = 60,
+        Optimization = 65,
+        Job = 70,
+        Visualization = 80,
+        Sketch = 90,
+        Input = 100
+    };
+
 private:
     enum class Workspace {
         Part,
@@ -66,13 +86,28 @@ private:
         Postprocess  // 后处理
     };
     void setupNative();
+    void manageObject(QString key);
     void editStudy(const QString &command);
     void meshPart();
     void displayMesh(cae::PartMesh grid);
     void invalidateNative(bool geometry);
+    friend struct WorkbenchProbe;
     void submitNative();
+    void finishNative(cae::NativeRun run, std::vector<StepResult> results, QString message);
+    void showJobs(bool monitor);
+    void syncJobs();
+    cae::NativeInput nativeInput() const;
+    cae::NativeRun successful_;
+    QString documentId_ = cae::newId(), activeRun_;
+    bool resultDirty_ = false;
+    bool restoredResult_ = false;
+    QString resultSource() const;
+    quint64 solveStarts_ = 0;
+    quint64 submittedRevision_ = 0;
+    QDialog *jobs_ = nullptr;
+    QString runLog_;
     bool hasResults() const;
-    enum Module { Part, Property, Assembly, Step, Load, Mesh, Job, Visualization, Input };
+
     void selectModule(int module);
     void refreshProject();
     bool confirmProject();
@@ -80,15 +115,71 @@ private:
     void openProject();
     void activateStudy(const QString &command);
     NativeProject project_;
+    QJsonObject savedModel_;
+    QJsonObject modelState() const;
+    bool commitEdit(NativeProject draft, QString operation);
+    void refreshDirty();
     QString projectPath_, jobStatus_;
     bool projectDirty_ = false;
     int module_ = Part;
-    QToolBar *studyBar_ = nullptr;
-    QLabel *studyHint_ = nullptr;
-    QList<QTreeWidgetItem *> studyItems_;
+    struct PickDraft {
+        QString command, name;
+        int previous = -1;
+        QString role;
+        bool editing = false;
+        QStringList roles;
+        QSet<int> prior;
+        QString regionId, objectId;
+        bool initial = false;
+    };
+    std::optional<PickDraft> pick_;
+    QWidget *pickButtons_ = nullptr;
+    QComboBox *roles_ = nullptr;
+    class QPushButton *done_ = nullptr, *back_ = nullptr;
+    void setupPick(QBoxLayout *);
+    void startPick(QString command, QString name = {}, bool editing = false, QString role = {}, QString object = {},
+                   QString region = {}, bool initial = false);
+    void regionDraft(bool surface, QString id = {}, QString name = {}, QStringList roles = {});
+    void regionManager(bool surface);
+    void previewRegion(QString id);
+    void finishRegion(PickDraft draft);
+    void updatePick();
+    void finishPick(bool accepted, bool back = false);
+    void conditionDraft(QString command, QString name = {}, QString role = {}, QString object = {});
+    bool validRole(const std::string &role) const;
+    void drawConditions(const cae::Study &study);
+    void conditionManager(bool pressure);
+    vtkSmartPointer<vtkActor> marks_;
+    void editCondition(PickDraft draft);
+    void editPicked(PickDraft draft);
+    void queryRegion(QString region={});
+    void setupResultBar();
+    void syncResultBar();
+    QToolBar *resultBar_ = nullptr;
+    QComboBox *quickField_ = nullptr, *quickComponent_ = nullptr;
+    QSpinBox *quickFrame_ = nullptr;
+    QLabel *sourceLabel_ = nullptr;
+    QAction *quickLegend_ = nullptr, *quickContour_ = nullptr, *quickDeform_ = nullptr;
+    void setupCommands();
+    void syncCommands();
+    QAction *placeholder(QString key, QString title);
+    QStackedWidget *tools_ = nullptr;
+    QMap<int, QWidget *> toolPages_;
+    QMap<int, QList<QMenu *>> menus_;
+    QComboBox *filter_ = nullptr;
+    QString browserPath_;
+    QMap<QString, QTreeWidgetItem *> nodes_;
+    void setupObjects();
+    void syncObjects();
+    QTreeWidgetItem *objectsRoot_ = nullptr;
+    QMap<QString, QAction *> commands_;
     std::shared_ptr<const cad::Solid> meshedSolid_;
     std::optional<cae::PartMesh> native_;
     quint64 revision_ = 0;
+    void resizeEvent(QResizeEvent *) override;
+    void sizePanels();
+    class QSplitter *vertical_ = nullptr, *horizontal_ = nullptr;
+    double treeRatio_ = 0.16, logRatio_ = 0.25;
     void setupLogWidget();
     void appendLog(const QString &message);
     void setupCentral();
@@ -106,6 +197,7 @@ private:
         QToolButton *close;
         MeshViewport *mesh;
         ContourSettings contour;
+        vtkSmartPointer<vtkActor> marks;
     };
     void addView();
     void closeView(MeshViewport *mesh);

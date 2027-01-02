@@ -1,3 +1,4 @@
+#include "StudyFixture.h"
 #include "AbaqusInpReader.h"
 #include "PardisoSolver.h"
 #include "StepAnalysis.h"
@@ -40,9 +41,7 @@ void compare(const FEModel &m, bool job) {
     }
 }
 int main(int argc, char **argv) {
-    cae::Study s;
-    s.fixed = "XMin";
-    s.driven = "XMax";
+    auto s=fixtureStudy();
     for (double h : {20., 10.})
         compare(cae::staticModel(cae::blockMesh({}, h), s), false);
     compare(AbaqusInpReader{}.read(argv[1]).model, true);

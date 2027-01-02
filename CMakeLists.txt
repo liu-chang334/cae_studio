@@ -90,7 +90,7 @@ if(MSVC)
 endif()
 
 add_subdirectory(geometry)
-add_library(CAEModel STATIC model/src/PlateMesh.cpp model/src/PartMesh.cpp model/src/Study.cpp)
+add_library(CAEModel STATIC io/src/RegionReport.cpp io/src/NativeResults.cpp io/src/NativeDeck.cpp io/src/NativeInput.cpp model/src/Constraints.cpp io/src/NativeProject.cpp model/src/PlateMesh.cpp model/src/PartMesh.cpp model/src/Study.cpp)
 target_link_libraries(CAEModel PUBLIC CAEGeometry CAESolver)
 set_target_properties(CAEModel PROPERTIES AUTOMOC OFF)
 add_executable(cae-solve cli/main.cpp)
@@ -105,9 +105,16 @@ add_library(CAEWorkbench STATIC
   ui/src/MainWindow.cpp
   ui/src/MainWindowNative.cpp
   ui/src/MainWindowProject.cpp
-  io/src/NativeProject.cpp
   ui/src/MainWindowViews.cpp
   ui/src/MainWindowLayout.cpp
+  ui/src/WorkbenchCommands.cpp
+  ui/src/ProjectEdits.cpp
+  ui/src/ConditionEditor.cpp
+  ui/src/ReportDialog.cpp
+  ui/src/RegionEditor.cpp
+  ui/src/WorkbenchPick.cpp
+  ui/src/NativeMarks.cpp
+  ui/src/WorkbenchJobs.cpp
   ui/src/PartModule.cpp
   ui/src/PartViewport.cpp
   ui/include/PartModule.h
@@ -158,11 +165,14 @@ target_link_libraries(CAEWorkbench PUBLIC
 add_executable(CAEStudio WIN32 main.cpp resources/icons.qrc)
 target_link_libraries(CAEStudio PRIVATE CAEWorkbench)
 
-# 窗口测试需要支持 OpenGL 的桌面。在开发机构建此目标时才运行。
-add_executable(WorkbenchSmoke EXCLUDE_FROM_ALL test/WorkbenchSmoke.cpp resources/icons.qrc)
+# 窗口测试需要支持 OpenGL 的桌面。使用独立临时工程与设置，串行运行。
+add_executable(WorkbenchSmoke test/WorkbenchSmoke.cpp resources/icons.qrc)
 target_link_libraries(WorkbenchSmoke PRIVATE CAEWorkbench)
 add_dependencies(CAEStudio cae-solve)
 add_dependencies(WorkbenchSmoke CAEStudio)
+add_test(NAME WorkbenchSmoke COMMAND WorkbenchSmoke --ctest
+    "${CMAKE_SOURCE_DIR}/abaqus/job1-static" "${CMAKE_SOURCE_DIR}/examples/plate-with-hole.cspart")
+set_tests_properties(WorkbenchSmoke PROPERTIES RUN_SERIAL TRUE TIMEOUT 120)
 if(MSVC)
     target_compile_options(CAEWorkbench PRIVATE /MP6)
 endif()
@@ -181,6 +191,17 @@ if(WIN32)
         target_sources(${exe} PRIVATE resources/CAEStudio.manifest)
     endforeach()
     install(TARGETS cae-solve RUNTIME DESTINATION .)
+    install(FILES README.md ARCHITECTURE.md DESTINATION .)
+    install(FILES examples/VALIDATION.md test/fixtures/A-v2.caeproj test/fixtures/B-v2.caeproj DESTINATION examples)
+    foreach(study C D)
+        file(READ "${CMAKE_SOURCE_DIR}/examples/${study}/${study}.caeproj" project_json)
+        string(JSON companion GET "${project_json}" result file)
+        if(NOT companion MATCHES "^caestudio-[a-f0-9]+[.]results$")
+            message(FATAL_ERROR "Invalid example result file")
+        endif()
+        install(FILES "examples/${study}/${study}.caeproj" "examples/${study}/${study}.inp"
+                      "examples/${study}/${companion}" DESTINATION "examples/${study}")
+    endforeach()
     install(FILES examples/A.caeproj examples/B.caeproj examples/plate-with-hole.cspart examples/plateB1.inp
             DESTINATION examples)
     set(bin_manifest_header [=[<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
@@ -228,14 +249,25 @@ if(WIN32)
     # 普通 PowerShell 没有开发者终端的环境变量。让 windeployqt 也能找到
     # 当前 VS 的 VC++ 安装程序和 Windows SDK 的 DirectX 编译器。
     if(MSVC AND EXISTS "${CMAKE_GENERATOR_INSTANCE}/VC/Redist")
-        install(CODE "set(ENV{VCINSTALLDIR} \"${CMAKE_GENERATOR_INSTANCE}/VC/\")")
+        file(TO_NATIVE_PATH "${CMAKE_GENERATOR_INSTANCE}/VC" vc_root)
+        install(CODE "set(ENV{VCINSTALLDIR} [==[${vc_root}\\]==])")
     endif()
     if(MSVC AND CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION)
         get_filename_component(rc_dir "${CMAKE_RC_COMPILER}" DIRECTORY)
         get_filename_component(sdk_root "${rc_dir}/../../.." ABSOLUTE)
+        # VS generators may report the resource compiler as just "rc".
+        if(NOT IS_ABSOLUTE "${CMAKE_RC_COMPILER}" AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.24)
+            cmake_host_system_information(RESULT kits QUERY WINDOWS_REGISTRY
+                "HKLM/SOFTWARE/Microsoft/Windows Kits/Installed Roots" VALUE "KitsRoot10" VIEW 64)
+            if(kits)
+                file(TO_CMAKE_PATH "${kits}" sdk_root)
+            endif()
+        endif()
         if(EXISTS "${sdk_root}/bin/${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/x64/dxcompiler.dll")
-            install(CODE "set(ENV{WindowsSdkDir} \"${sdk_root}/\")
-                          set(ENV{WindowsSDKVersion} \"${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}/\")")
+            # windeployqt expects the same native separators as the VS developer shell.
+            file(TO_NATIVE_PATH "${sdk_root}" kits_root)
+            install(CODE "set(ENV{WindowsSdkDir} [==[${kits_root}\\]==])
+                          set(ENV{WindowsSDKVersion} [==[${CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION}\\]==])")
         endif()
     endif()
     install(SCRIPT "${deploy_script}")

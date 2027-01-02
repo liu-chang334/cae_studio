@@ -66,6 +66,8 @@ void MainWindow::addView() {
         }
     }
     mesh->copyCameraFrom(source);
+    if (native_)
+        drawConditions(project_.study);
 }
 
 void MainWindow::closeView(MeshViewport *mesh) {

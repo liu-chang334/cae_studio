@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 namespace cae {
-PartMesh blockMesh(const cad::Parameters &p, double seed) {
+SeedPreview previewBlock(const cad::Parameters &p, double seed) {
     if (p.base != cad::Base::Block || !p.holes.empty())
         throw std::invalid_argument("C3D8 requires a block without holes");
     if (!(seed > 0 && std::isfinite(seed)))
@@ -19,6 +19,11 @@ PartMesh blockMesh(const cad::Parameters &p, double seed) {
     const auto cells = std::size_t(nx) * ny * nz, nodes = std::size_t(nx + 1) * (ny + 1) * (nz + 1);
     if (cells > 500000 || nodes > 1000000)
         throw std::length_error("Block mesh exceeds 500000 elements or 1000000 nodes");
+    return {nx, ny, nz, 0, cells};
+}
+PartMesh blockMesh(const cad::Parameters &p, double seed) {
+    const auto [nx, ny, nz, holeEdges, cells] = previewBlock(p, seed);
+    const auto nodes = std::size_t(nx + 1) * (ny + 1) * (nz + 1);
     PartMesh out;
     out.volume = p.length * p.width * p.height;
     out.minVolume = out.volume / cells;

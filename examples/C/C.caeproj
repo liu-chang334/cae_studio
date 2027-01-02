@@ -1,0 +1,165 @@
+{
+    "E": 210000,
+    "assigned": true,
+    "backend": "Native CSR PCG",
+    "base": "block",
+    "chord": 0.2,
+    "conditions": [
+        {
+            "id": "b808d6641347452490cf16b341556944",
+            "initial": true,
+            "name": "BC-X",
+            "pressure": 0,
+            "region": "6f3671dc13ca4f1fa2257068f9859758",
+            "type": "displacement",
+            "u": [
+                0,
+                null,
+                null
+            ]
+        },
+        {
+            "id": "b293f5c6599f43d69baf55a75baec2ea",
+            "initial": true,
+            "name": "BC-Y",
+            "pressure": 0,
+            "region": "f0819d843c2845a49b37287d376815ab",
+            "type": "displacement",
+            "u": [
+                null,
+                0,
+                null
+            ]
+        },
+        {
+            "id": "5b5c11d7720541b0be65424a46e46daa",
+            "initial": true,
+            "name": "BC-Z",
+            "pressure": 0,
+            "region": "a9085fa2e2c24010a3042fa9b17acd75",
+            "type": "displacement",
+            "u": [
+                null,
+                null,
+                0
+            ]
+        },
+        {
+            "id": "9ee4f897007e44dcba76fa4c71cf9c20",
+            "initial": false,
+            "name": "P-X",
+            "pressure": 1,
+            "region": "88e3f4739bcf4487b6953a668371ba75",
+            "type": "pressure",
+            "u": [
+                null,
+                null,
+                null
+            ]
+        },
+        {
+            "id": "dc5fb692c78b4eeda30121aaa626251b",
+            "initial": false,
+            "name": "P-YZ",
+            "pressure": 2,
+            "region": "358ffbf927314a95a27f9cf83b421871",
+            "type": "pressure",
+            "u": [
+                null,
+                null,
+                null
+            ]
+        }
+    ],
+    "dimensions": [
+        100,
+        50,
+        30
+    ],
+    "format": "CAEStudio",
+    "hole": "4e6a868629234f8d802a0a9cf2da17c9",
+    "holes": [
+    ],
+    "identityInstance": true,
+    "instanceName": "Instance-1",
+    "jobName": "Job-1",
+    "lastReport": "原生静力作业完成 · U / RF / E / S · Native CSR PCG iterations=17 converged ||Ku-F||_free=6.1341684811677755e-09 relative=2.2157324971541757e-12",
+    "material": true,
+    "materialName": "Material-1",
+    "meshed": true,
+    "name": "Part-1",
+    "nu": 0.3,
+    "owner": "989da22c96a04e48a14521bc00f8284c",
+    "regions": [
+        {
+            "hole": "",
+            "id": "6f3671dc13ca4f1fa2257068f9859758",
+            "name": "Set-X0",
+            "owner": "989da22c96a04e48a14521bc00f8284c",
+            "roles": [
+                "XMin"
+            ],
+            "surface": false
+        },
+        {
+            "hole": "",
+            "id": "f0819d843c2845a49b37287d376815ab",
+            "name": "Set-Y0",
+            "owner": "989da22c96a04e48a14521bc00f8284c",
+            "roles": [
+                "YMin"
+            ],
+            "surface": false
+        },
+        {
+            "hole": "",
+            "id": "a9085fa2e2c24010a3042fa9b17acd75",
+            "name": "Set-Z0",
+            "owner": "989da22c96a04e48a14521bc00f8284c",
+            "roles": [
+                "ZMin"
+            ],
+            "surface": false
+        },
+        {
+            "hole": "",
+            "id": "88e3f4739bcf4487b6953a668371ba75",
+            "name": "End-X",
+            "owner": "989da22c96a04e48a14521bc00f8284c",
+            "roles": [
+                "XMax"
+            ],
+            "surface": true
+        },
+        {
+            "hole": "",
+            "id": "358ffbf927314a95a27f9cf83b421871",
+            "name": "Side-YZ",
+            "owner": "989da22c96a04e48a14521bc00f8284c",
+            "roles": [
+                "YMax",
+                "ZMax"
+            ],
+            "surface": true
+        }
+    ],
+    "result": {
+        "backend": "Native CSR PCG",
+        "file": "caestudio-808a55413f3c4ceba6e5160dbcd8517d.results",
+        "input": "6c123d0d2a54d525b11f1b418bd7c9602fbc5b220a0a91db47a73c497b52a8f2",
+        "iterations": 17,
+        "reason": "converged",
+        "relative": 2.2157324971541757e-12,
+        "residual": 6.1341684811677755e-09,
+        "revision": "66",
+        "run": "3a422351b7ca47659451edbce6fd5b77",
+        "sha256": "60911fe4dd350a795d3b8570a73a54762eec5c139d9ded0573c0821f0cfc78e0",
+        "version": 1
+    },
+    "sectionName": "Section-1",
+    "seed": 20,
+    "solidSection": true,
+    "staticStep": true,
+    "stepName": "Static-1",
+    "version": 3
+}

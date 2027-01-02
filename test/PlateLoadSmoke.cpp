@@ -2,16 +2,14 @@
 #include "PlateFixture.h"
 #include "PressureChecks.h"
 #include "ReferenceDeck.h"
+#include "StudyFixture.h"
 #include <algorithm>
 int main(int argc, char **argv) {
     try {
         auto solid = plate(argv[1]);
         int index = 0;
         for (auto [seed, chord] : sizes) {
-            cae::Study s;
-            s.fixed = "XMin";
-            s.driven = "XMax";
-            s.pressure = true;
+            auto s = fixtureStudy(true);
             s.elastic.poissonRatio = .3;
             auto m = cae::staticModel(cae::plateMesh(solid, seed, chord), s);
             auto single = m;
@@ -37,8 +35,12 @@ int main(int argc, char **argv) {
             // At unit pressure on the flat end -Fx is the consistent nodal area.
             for (std::size_t i = 0; i < m.mesh.nodes.size(); ++i)
                 mean -= frame.nodal.displacements.at(3 * i) * f[m.mesh.nodes[i].id][0] / 1500;
-            std::cout << "h=" << seed << " mean U1=" << mean << " mm" << std::endl;
-            if (!(mean < 0))
+            std::cout << std::setprecision(17) << "h=" << seed << " mean U1=" << mean << " mm" << std::endl;
+            if (seed == 8 && chord == .2)
+                near(mean, -0.000561245355, 1e-12);
+            if (seed == 8 && chord == .2)
+                near(mean, -0.00056124535544223, 1e-12);
+            if (!std::isfinite(mean) || !(mean < 0))
                 throw std::runtime_error("U1 sign");
             std::string name = "plateB" + std::to_string(++index);
             fs::path dir = name;

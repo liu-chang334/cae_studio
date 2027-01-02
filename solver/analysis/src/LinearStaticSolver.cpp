@@ -17,6 +17,7 @@ std::string StaticReport::summary() const {
     if (backend.empty())
         return {};
     std::ostringstream out;
+    out.precision(17);
     out << backend << " iterations=" << iterations << " " << reason << " ||Ku-F||_free=" << freeNorm << " relative=" << relative;
     return out.str();
 }

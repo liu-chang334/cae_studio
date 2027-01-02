@@ -71,6 +71,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setupActions();
     addView();
     setupNative();
+    setupResultBar();
     updateActionStates();
     setMinimumSize(850, 560);
     resize(1280, 820);
@@ -97,9 +98,10 @@ void MainWindow::appendLog(const QString &message) {
 void MainWindow::setupStepSelector() {
     stepPanel_ = new QFrame(centralWidget());
     auto *layout = new QHBoxLayout(stepPanel_);
-    layout->setContentsMargins(0,0,0,0);
+    layout->setContentsMargins(0, 0, 0, 0);
     auto *label = new QLabel(tr("分析步"), stepPanel_);
     modelStepCombo_ = new QComboBox(stepPanel_);
+    modelStepCombo_->setObjectName("ContextStep");
     modelStepCombo_->setAccessibleName(tr("当前分析步"));
     modelStepCombo_->setPlaceholderText(tr("未加载模型"));
     modelStepCombo_->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -326,16 +328,23 @@ void MainWindow::setupActions() {
     addAction(openAction_);
     connect(openAction_, &QAction::triggered, this, &MainWindow::onOpenFile);
     auto *fitAction = new QAction(tr("适应窗口"), this);
+    fitAction->setObjectName("view.fit");
     fitAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
     addAction(fitAction);
     fitAction->setIcon(loadUiIcon(":/icons/fit.svg"));
     connect(fitAction, &QAction::triggered, this, [this] {
-        if (workspace_ == Workspace::Part) parts_->fit();
-        else views_[activeView_].mesh->resetCamera();
+        if (workspace_ == Workspace::Part)
+            parts_->fit();
+        else {
+            views_[activeView_].mesh->resetCamera();
+            syncCameras();
+        }
     });
 
     pickElementAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/select-element.svg")), tr("选取单元"), this);
+    pickElementAction_->setObjectName("pick.element");
     pickNodeAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/select-node.svg")), tr("选取节点"), this);
+    pickNodeAction_->setObjectName("pick.node");
     pickElementAction_->setToolTip(tr("选取单元"));
     pickNodeAction_->setToolTip(tr("选取节点"));
     pickElementAction_->setCheckable(true);
@@ -346,20 +355,20 @@ void MainWindow::setupActions() {
     selection->addAction(pickNodeAction_);
     pickElementAction_->setChecked(true);
     connect(pickElementAction_, &QAction::triggered, this, [this]() {
-        if (workspace_ != Workspace::Postprocess)
-            switchWorkspace(Workspace::Preprocess);
+        syncCommands();
         for (const auto &view : views_)
             view.mesh->setNodePickingEnabled(false);
     });
     connect(pickNodeAction_, &QAction::triggered, this, [this]() {
-        if (workspace_ != Workspace::Postprocess)
-            switchWorkspace(Workspace::Preprocess);
+        syncCommands();
         for (const auto &view : views_)
             view.mesh->setNodePickingEnabled(true);
     });
 
     showLoadsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-loads.svg")), tr("显示集中荷载"), this);
+    showLoadsAction_->setObjectName("view.loads");
     showBoundariesAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/show-boundaries.svg")), tr("显示位移约束与运动耦合"), this);
+    showBoundariesAction_->setObjectName("view.boundaries");
     showLoadsAction_->setToolTip(tr("显示蓝色集中荷载箭头"));
     showLoadsAction_->setCheckable(true);
     connect(showLoadsAction_, &QAction::triggered, this, &MainWindow::cycleLoadDisplay);
@@ -373,6 +382,7 @@ void MainWindow::setupActions() {
             view.mesh->setConditionVisibility(loadDisplayMode_, visible);
     });
     edgeWaveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/mesh-wave.svg")), tr("网格波浪效果"), this);
+    edgeWaveAction_->setObjectName("view.wave");
     edgeWaveAction_->setToolTip(tr("开关网格边线的波浪效果"));
     edgeWaveAction_->setCheckable(true);
     edgeWaveAction_->setChecked(false);
@@ -382,6 +392,7 @@ void MainWindow::setupActions() {
     });
 
     sectionAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/section.svg")), tr("剖切视图"), this);
+    sectionAction_->setObjectName("view.section");
     sectionAction_->setCheckable(true);
     sectionAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+J")));
     sectionAction_->setShortcutContext(Qt::ApplicationShortcut);
@@ -411,6 +422,7 @@ void MainWindow::setupActions() {
     });
 
     stepsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/analysis-steps.svg")), tr("分析步管理器"), this);
+    stepsAction_->setObjectName("input.steps");
     stepsAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+I")));
     stepsAction_->setToolTip(tr("分析步管理器 · Ctrl+I"));
     addAction(stepsAction_);
@@ -438,6 +450,7 @@ void MainWindow::setupActions() {
     addViewAction->setToolTip(tr("新增视图 · 复制当前视图并自动排列"));
     connect(addViewAction, &QAction::triggered, this, &MainWindow::addView);
     linkViewsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/link-views.svg")), tr("视角联动"), this);
+    linkViewsAction_->setObjectName("view.link");
     linkViewsAction_->setCheckable(true);
     linkViewsAction_->setToolTip(tr("视角联动 · 同步旋转、平移和缩放，保留各视图的云图分量"));
     connect(linkViewsAction_, &QAction::toggled, this, &MainWindow::syncCameras);
@@ -456,9 +469,8 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
             }
         }
     }
-    if (playFramesButton_ &&
-        ((watched == resultDialog_ && event->type() == QEvent::Hide) ||
-         ((watched == frameNumber_ || watched == deformationScale_) && event->type() == QEvent::FocusIn)))
+    if (playFramesButton_ && ((watched == resultDialog_ && event->type() == QEvent::Hide) ||
+                              ((watched == frameNumber_ || watched == deformationScale_) && event->type() == QEvent::FocusIn)))
         playFramesButton_->setChecked(false);
     return QMainWindow::eventFilter(watched, event);
 }
@@ -625,7 +637,8 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
 bool MainWindow::switchWorkspace(Workspace workspace) {
     const bool changed = workspace_ != workspace;
     if (workspace == Workspace::Part) {
-        if (solving_) return false;
+        if (solving_)
+            return false;
         sectionAction_->setChecked(false);
     } else if (!modelGrid_) {
         return false;
@@ -644,16 +657,22 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
             }
         }
         resultGrid_ = nullptr;
-        if (!native_) resultSteps_.clear();
+        if (!native_)
+            resultSteps_.clear();
         legacyFrames_.clear();
         displacementFingerprint_.clear();
     }
     workspace_ = workspace;
-    if (workspace == Workspace::Postprocess) module_ = Visualization;
-    else if (workspace == Workspace::Part) module_ = Part;
-    else if (!native_) module_ = Input;
-    else if (workspace == Workspace::Solve) module_ = Job;
-    else if (module_ != Job) module_ = Mesh;
+    if (workspace == Workspace::Postprocess)
+        module_ = Visualization;
+    else if (workspace == Workspace::Part)
+        module_ = Part;
+    else if (!native_)
+        module_ = Input;
+    else if (workspace == Workspace::Solve)
+        module_ = Job;
+    else if (module_ != Job)
+        module_ = Mesh;
     if (changed)
         layoutViews();
     if (workspace_ == Workspace::Postprocess)
@@ -672,7 +691,7 @@ void MainWindow::updateActionStates() {
     const bool hasResultFile = hasResults();
     openAction_->setEnabled(!solving_);
     solveAction_->setEnabled(hasFullModel && !solving_);
-    stepsAction_->setEnabled(hasFullModel && !currentModel_.steps.empty());
+    stepsAction_->setEnabled(hasFullModel && !currentModel_.steps.empty() && !solving_);
     viewResultsAction_->setEnabled(hasFullModel && hasResultFile && !solving_);
     pickNodeAction_->setEnabled(hasModel);
     pickElementAction_->setEnabled(hasModel);
@@ -715,8 +734,8 @@ void MainWindow::showResultOptions() {
 MainWindow::ContourSettings MainWindow::currentContour() const {
     const auto legendTitle = componentCombo_->currentData(Qt::UserRole + 1).toString();
     return {fieldCombo_->currentData().toString(), componentCombo_->currentData().toByteArray(),
-            legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle,
-            contourCheck_->isChecked(), legendCheck_->isChecked()};
+            legendTitle.isEmpty() ? componentCombo_->currentText() : legendTitle, contourCheck_->isChecked(),
+            legendCheck_->isChecked()};
 }
 
 void MainWindow::restoreResultControls() {
@@ -731,6 +750,7 @@ void MainWindow::restoreResultControls() {
     const bool visible = settings.visible && componentCombo_->currentIndex() >= 0;
     legendCheck_->setEnabled(visible);
     viewResultsAction_->setChecked(visible);
+    syncResultBar();
 }
 
 void MainWindow::updateResultDisplay() {
@@ -738,6 +758,7 @@ void MainWindow::updateResultDisplay() {
     view.contour = currentContour();
     legendCheck_->setEnabled(view.contour.visible && !view.contour.array.isEmpty());
     renderContour(view);
+    syncResultBar();
 }
 
 void MainWindow::renderContour(View &view) {
@@ -755,7 +776,8 @@ void MainWindow::renderContour(View &view) {
     const auto &steps = currentModel_.steps;
     const auto step = std::find_if(steps.begin(), steps.end(), [result](const auto &s) { return result && s.name == result->name; });
     const auto type = step == steps.end() ? AnalysisType::Static : step->type();
-    if (view.mesh->setContour(settings.array.constData(), settings.title.toUtf8().constData(), settings.legend, analysisKeyword(type))) {
+    if (view.mesh->setContour(settings.array.constData(), settings.title.toUtf8().constData(), settings.legend,
+                              analysisKeyword(type))) {
         view.caption->setText(name + QStringLiteral("   ·   ") + settings.title);
     } else {
         view.mesh->clearContour();
@@ -772,7 +794,7 @@ void MainWindow::onOpenFile() {
     const QString fullModelLabel = tr("完整模型");
     const QString meshOnlyLabel = tr("仅预览网格");
     bool accepted = false;
-    const QString selectedMode = QInputDialog::getItem(this, tr("打开工作目录"), tr("读取模式"),  // 通过下拉框选择读取模式
+    const QString selectedMode = QInputDialog::getItem(this, tr("打开工作目录"), native_? tr("导入后将卸载原生网格和当前结果。可重新打开已保存工程恢复。\n读取模式"):tr("读取模式"),  // 通过下拉框选择读取模式
                                                        QStringList{fullModelLabel, meshOnlyLabel}, 0, false, &accepted);
     if (!accepted)
         return;  // 用户取消选择
@@ -781,7 +803,7 @@ void MainWindow::onOpenFile() {
 
     while (true) {
         // 文件夹选择对话框, 返回选中的目录路径
-        const QString selected = QFileDialog::getExistingDirectory(this, tr("选择包含唯一inp文件的工作目录"), workingDirectory_);
+        const QString selected = QFileDialog::getExistingDirectory(this, tr("选择包含唯一inp文件的工作目录"), browserPath_);
         if (selected.isEmpty())
             return;
 
@@ -827,9 +849,19 @@ void MainWindow::onOpenFile() {
         }
 
         // 验证成功后才替换当前模型 取消或失败不会丢失已打开的模型
+        if (native_ && !confirmProject())
+            return;
         sectionAction_->setChecked(false);
         delete sectionDialog_;
         sectionDialog_ = nullptr;
+        if (pick_)
+            finishPick(false);
+        if (native_) {
+            ++revision_;
+            resultSteps_.clear();
+            resultDirty_=false;successful_={};restoredResult_=false;
+            jobStatus_ = tr("网格已卸载，需重新生成");
+        }
         module_ = Input;
         native_.reset();
         meshedSolid_.reset();
@@ -893,44 +925,44 @@ void MainWindow::onOpenFile() {
 bool MainWindow::loadSavedResults() {
     QString error;
     if (!native_) {
-    const QByteArray currentHash = DisplacementResultIO::fingerprint(inputFilePath_, error);
-    if (currentHash.isEmpty() || currentHash != inputFingerprint_) {
-        if (error.isEmpty())
-            error = tr("INP 文件已被修改，请重新加载模型后再求解。");
-        QMessageBox::warning(this, tr("结果读取失败"), error);
-        return false;
-    }
-    if (resultGrid_)
-        return true;
+        const QByteArray currentHash = DisplacementResultIO::fingerprint(inputFilePath_, error);
+        if (currentHash.isEmpty() || currentHash != inputFingerprint_) {
+            if (error.isEmpty())
+                error = tr("INP 文件已被修改，请重新加载模型后再求解。");
+            QMessageBox::warning(this, tr("结果读取失败"), error);
+            return false;
+        }
+        if (resultGrid_)
+            return true;
 
-    if (QFileInfo(resultFilePath_).isFile()) {
-        resultSteps_ = StepResultIO::load(resultFilePath_, currentModel_.mesh, inputFingerprint_, error);
-    } else {
-        displacementFingerprint_ = DisplacementResultIO::fingerprint(legacyResultPath_, error);
-        if (!displacementFingerprint_.isEmpty()) {
-            auto loaded = DisplacementResultIO::load(legacyResultPath_, modelGrid_, inputFingerprint_);
-            if (!loaded.success()) {
-                error = loaded.error;
-            } else if (DisplacementResultIO::fingerprint(legacyResultPath_, error) != displacementFingerprint_) {
-                error = tr("读取期间旧结果发生变化，请重新打开结果。");
-            } else {
-                const auto paths = ElasticResultPaths::forDisplacement(legacyResultPath_);
-                legacyFrames_ = std::move(loaded.frames);
-                auto nodal = ElasticResultIO::loadNodal(paths, currentModel_.mesh, legacyFrames_, displacementFingerprint_, error);
-                const bool hasMaterial = !nodal.empty();
-                const auto name = currentModel_.steps.size() == 1 ? currentModel_.steps.front().name : "Step-1";
-                StepResult step{name, {true, false, hasMaterial, hasMaterial}, {}};
-                for (std::size_t i = 0; i < legacyFrames_.size(); ++i) {
-                    auto &frame = step.frames.emplace_back();
-                    frame.nodal.time = legacyFrames_[i].time;
-                    frame.nodal.displacements = std::move(legacyFrames_[i].displacements);
-                    if (hasMaterial)
-                        frame.material = {frame.nodal.time, std::move(nodal[i]), {}};
+        if (QFileInfo(resultFilePath_).isFile()) {
+            resultSteps_ = StepResultIO::load(resultFilePath_, currentModel_.mesh, inputFingerprint_, error);
+        } else {
+            displacementFingerprint_ = DisplacementResultIO::fingerprint(legacyResultPath_, error);
+            if (!displacementFingerprint_.isEmpty()) {
+                auto loaded = DisplacementResultIO::load(legacyResultPath_, modelGrid_, inputFingerprint_);
+                if (!loaded.success()) {
+                    error = loaded.error;
+                } else if (DisplacementResultIO::fingerprint(legacyResultPath_, error) != displacementFingerprint_) {
+                    error = tr("读取期间旧结果发生变化，请重新打开结果。");
+                } else {
+                    const auto paths = ElasticResultPaths::forDisplacement(legacyResultPath_);
+                    legacyFrames_ = std::move(loaded.frames);
+                    auto nodal = ElasticResultIO::loadNodal(paths, currentModel_.mesh, legacyFrames_, displacementFingerprint_, error);
+                    const bool hasMaterial = !nodal.empty();
+                    const auto name = currentModel_.steps.size() == 1 ? currentModel_.steps.front().name : "Step-1";
+                    StepResult step{name, {true, false, hasMaterial, hasMaterial}, {}};
+                    for (std::size_t i = 0; i < legacyFrames_.size(); ++i) {
+                        auto &frame = step.frames.emplace_back();
+                        frame.nodal.time = legacyFrames_[i].time;
+                        frame.nodal.displacements = std::move(legacyFrames_[i].displacements);
+                        if (hasMaterial)
+                            frame.material = {frame.nodal.time, std::move(nodal[i]), {}};
+                    }
+                    resultSteps_.push_back(std::move(step));
                 }
-                resultSteps_.push_back(std::move(step));
             }
         }
-    }
     }
     if (resultSteps_.empty()) {
         QMessageBox::warning(this, tr("结果读取失败"), error);
@@ -944,7 +976,7 @@ bool MainWindow::loadSavedResults() {
         stepCombo_->clear();
         int lastWithResults = 0;
         for (const auto &step : resultSteps_) {
-            stepCombo_->addItem(QString::fromStdString(step.name));
+            stepCombo_->addItem(native_ ? project_.stepName : QString::fromStdString(step.name));
             if (!step.frames.empty())
                 lastWithResults = stepCombo_->count() - 1;
         }
@@ -953,7 +985,8 @@ bool MainWindow::loadSavedResults() {
     }
     if (!showResultStep()) {
         resultGrid_ = nullptr;
-        if (!native_) resultSteps_.clear();
+        if (!native_)
+            resultSteps_.clear();
         legacyFrames_.clear();
         displacementFingerprint_.clear();
         QMessageBox::warning(this, tr("结果读取失败"), tr("结果帧与网格尺寸不一致。"));
@@ -961,6 +994,7 @@ bool MainWindow::loadSavedResults() {
     }
     for (const auto &view : views_)
         view.mesh->setMesh(resultGrid_, false, false);
+    rebuildInputTree();
     appendLog(tr("已读取 %1 个分析步的结果").arg(resultSteps_.size()));
     return true;
 }
@@ -1112,10 +1146,12 @@ void MainWindow::updateDeformation() {
     unitScaleButton_->setEnabled(enabled);
     for (auto &view : views_)
         renderContour(view);
+    syncResultBar();
 }
 
 void MainWindow::onSolve() {
-    if (native_) return submitNative();
+    if (native_)
+        return submitNative();
     if (meshOnlyPreview_ || solving_ || !modelGrid_ || resultFilePath_.isEmpty())
         return;  // 如果是网格预览模式/正在求解/vtk网格为空/没有设置结果文件路径, 则不求解直接返回
     const auto *step = currentModel_.primaryStep();
@@ -1137,7 +1173,8 @@ void MainWindow::onSolve() {
     if (type == AnalysisType::Static) {
         const bool plastic = currentModel_.matDatabase.hasPlasticity();
         const bool pardiso = !plastic && linalg::PardisoSolver::available();
-        settings.addStaticOptions(plastic, pardiso, pardiso && preferredDirectSolver(currentModel_) == linalg::SparseSolverMethod::Pardiso);
+        settings.addStaticOptions(plastic, pardiso,
+                                  pardiso && preferredDirectSolver(currentModel_) == linalg::SparseSolverMethod::Pardiso);
     } else {
         settings.setMethodLabel(selectedMethod);
     }
@@ -1199,14 +1236,14 @@ void MainWindow::onSolve() {
         try {
             QElapsedTimer timer;
             timer.start();
-            const auto steps = solveSteps(model, constraintMethod, matrixStorage, sparseMethod,
-                                          [&](const std::string &stepName, double seconds) {
-                                              progress.addResult(tr("%1 完成 · %2 秒").arg(QString::fromStdString(stepName))
-                                                                     .arg(seconds, 0, 'f', 2));
-                                          });
+            const auto steps =
+                solveSteps(model, constraintMethod, matrixStorage, sparseMethod, [&](const std::string &stepName, double seconds) {
+                    progress.addResult(tr("%1 完成 · %2 秒").arg(QString::fromStdString(stepName)).arg(seconds, 0, 'f', 2));
+                });
             QString error;
             for (const auto &step : steps)
-                if (!step.report.backend.empty()) progress.addResult(QString::fromStdString(step.report.summary()));
+                if (!step.report.backend.empty())
+                    progress.addResult(QString::fromStdString(step.report.summary()));
             if (!StepResultIO::save(outputPath, model.mesh, steps, inputHash, error)) {
                 progress.addResult(error);
                 return;
