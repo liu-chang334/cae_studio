@@ -1,4 +1,6 @@
 #include "MainWindow.h"
+#include "MeshViewport.h"
+#include "PartModule.h"
 #include "PartViewport.h"
 #include <QAction>
 #include <QApplication>
@@ -12,6 +14,7 @@
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPlainTextEdit>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
@@ -64,7 +67,7 @@ class HiddenDialogs : public QObject {
 int main(int argc, char **argv) {
     QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
     QApplication app(argc, argv);
-    QTimer::singleShot(45000, [] { check(false, "Workbench smoke timeout"); });
+    QTimer::singleShot(90000, [] { check(false, "Workbench smoke timeout"); });
     HiddenDialogs hidden;
     app.installEventFilter(&hidden);
     QTemporaryDir tmp;
@@ -162,8 +165,16 @@ int main(int argc, char **argv) {
             wait.exec();
         }
         check(QFileInfo::exists(tmp.filePath("job1.results")), "No new results");
+        QProcess cli;
+        cli.start(QCoreApplication::applicationDirPath() + "/cae-solve.exe",
+                  {tmp.filePath("job1.inp"), tmp.filePath("cli.results"), "eigen", "reduction"});
+        check(cli.waitForFinished() && cli.exitCode() == 0, "CLI failed");
+        QFile gui(tmp.filePath("job1.results")), batch(tmp.filePath("cli.results"));
+        check(gui.open(QIODevice::ReadOnly) && batch.open(QIODevice::ReadOnly) && gui.size() > 100 && gui.readAll() == batch.readAll(),
+              "Desktop/CLI result mismatch");
+        std::cout << cli.readAllStandardOutput().constData() << "identical bytes=" << gui.size() << std::endl;
         run("showResults");
-        check(find<QComboBox>(window, "ModuleSelector")->currentIndex() == 2, "Result module inactive");
+        check(find<QComboBox>(window, "ModuleSelector")->currentIndex() == 7, "Result module inactive");
         run("addViewport");
         snapshot("results");
         model->setCurrentIndex(0);
@@ -178,6 +189,194 @@ int main(int argc, char **argv) {
         run("part.folder");
         check(selector->currentText() == "Plate-1" && tree->currentItem()->childCount() == 2, "Example failed to load");
     }
+    run("part.model");
+    acceptDialog();
+    run("part.block");
+    auto selectModule = [&](int i) {
+        auto *modules = find<QComboBox>(window, "ModuleSelector");
+        modules->setCurrentIndex(i);
+        emit modules->activated(i);
+        app.processEvents();
+        check(modules->currentIndex() == i, "Module change failed");
+    };
+    auto *resultsAction = find<QAction>(window, "showResults");
+    auto configure = [&](bool plate) {
+        int index = 1;
+        for (auto command : {"property", "assembly", "step", "fixed", plate ? "pressure" : "displacement"}) {
+            if (index <= 4)
+                selectModule(index++);
+            if (plate && QString(command) == "pressure") {
+                // Pick a non-default face, verify that the editor binds the OCCT role,
+                // then switch explicitly to the reference case's loaded end.
+                const QPointF pick(viewport->width() * .39, viewport->height() * .48);
+                for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+                    QMouseEvent mouse(type, pick, viewport->mapToGlobal(pick), Qt::LeftButton,
+                                      type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+                    QApplication::sendEvent(viewport, &mouse);
+                }
+                const auto picked = find<PartModule>(window)->selectedRegion();
+                check(picked >= 0 && picked != 1, "Expected picked geometry region");
+                QTimer::singleShot(20, [picked] {
+                    auto *faces = find<QComboBox>(*QApplication::activeModalWidget());
+                    check(faces->currentIndex() == picked, "Pressure editor lost geometry selection");
+                    faces->setCurrentText("XMax");
+                });
+            }
+            if (plate && QString(command) == "property")
+                QTimer::singleShot(20,
+                                   [] { QApplication::activeModalWidget()->findChildren<QDoubleSpinBox *>().last()->setValue(.3); });
+            acceptDialog();
+            run("native." + QString(command));
+        }
+    };
+    configure(false);
+    auto solveNative = [&](QString label) {
+        selectModule(6);
+        run("native.submit");
+        auto *action = find<QAction>(window, "showResults");
+        if (!action->isEnabled()) {
+            QEventLoop loop;
+            QObject::connect(action, &QAction::enabledChanged, &loop, &QEventLoop::quit);
+            QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+            loop.exec();
+        }
+        app.processEvents();
+        check(action->isEnabled() && find<QComboBox>(window, "ModuleSelector")->currentIndex() == 7, qPrintable(log->toPlainText()));
+        auto *fields = find<QComboBox>(window, "FieldSelector");
+        auto *component = find<QComboBox>(window, "ComponentSelector");
+        for (QString group : {"U", "RF", "S"}) {
+            fields->setCurrentIndex(fields->findData(group));
+            check(fields->currentData() == group && component->count() > 0, "Missing native result field");
+            if (group != "S")
+                component->setCurrentIndex(1);
+            app.processEvents();
+            if (group != "RF")
+                snapshot(label + group);
+        }
+        check(log->toPlainText().contains("Native CSR PCG iterations="), "Missing backend log");
+        std::cout << label.toStdString() << " "
+                  << log->toPlainText().section("Native CSR PCG iterations=", -1).section('\n', 0, 0).toStdString() << std::endl;
+    };
+    auto mesh = [&](double h) {
+        selectModule(5);
+        QTimer::singleShot(20, [h] { find<QDoubleSpinBox>(*QApplication::activeModalWidget())->setValue(h); });
+        acceptDialog();
+        run("native.mesh");
+        check(!find<QAction>(window, "showResults")->isEnabled(), "stale native results");
+    };
+    mesh(20);
+    solveNative("A20");
+    mesh(10);
+    solveNative("A10");
+    auto *meshView = find<MeshViewport>(window);
+    const QPointF center(meshView->width() * .47, meshView->height() * .47);
+    for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
+        QMouseEvent event(type, center, meshView->mapToGlobal(center), Qt::LeftButton,
+                          type == QEvent::MouseButtonPress ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+        QApplication::sendEvent(meshView, &event);
+    }
+    check(log->toPlainText().contains(QStringLiteral("· 节点 [")), "Native mesh picking failed");
+    auto saveStudy = [&](QString label) {
+        const auto path = tmp.filePath(label + ".caeproj");
+        acceptDialog(path);
+        run("project.as");
+        check(QFileInfo::exists(path), "Project save");
+        if (argc > 1) {
+            QFile source(path);
+            check(source.open(QIODevice::ReadOnly), "Reading example");
+            QFile out(QDir(QString::fromLocal8Bit(argv[1])).filePath(label + ".caeproj"));
+            check(out.open(QIODevice::WriteOnly) && out.write(source.readAll()) == source.size(), "Saving example");
+        }
+        return path;
+    };
+    auto reopen = [&](QString path) {
+        acceptDialog(path);
+        run("project.open");
+        check(!resultsAction->isEnabled() && find<QAction>(window, "solveInput")->isEnabled(),
+              "Opening must rebuild mesh without stale results");
+    };
+    const auto a = saveStudy("A");
+    reopen(a);
+    solveNative("AReopen");
+    selectModule(4);
+    acceptDialog();
+    run("native.pressure");
+    check(!find<QAction>(window, "showResults")->isEnabled(), "Pressure must invalidate result");
+    solveNative("hexPressure");
+    model->setCurrentIndex(0);
+    emit model->activated(0);
+    acceptDialog(tmp.filePath("block.cspart"));
+    run("part.save");
+    saveStudy("pressureBlock");
+    run("part.model");
+    acceptDialog();
+    run("part.block");
+    acceptDialog();
+    run("part.hole");
+    configure(true);
+    snapshot("BLoad");
+    mesh(8);
+    snapshot("BMesh");
+    solveNative("B");
+    const auto b = saveStudy("B");
+    auto document = NativeProject::load(b);
+    check(document.study.pressure && document.study.magnitude == 1 && document.study.elastic.poissonRatio == .3 &&
+              document.study.fixed == "XMin" && document.study.driven == "XMax" && document.study.seed == 8 &&
+              document.study.chord == .2 && document.instance && document.step && document.section &&
+              document.part.holes.size() == 1 && document.lastReport.contains("Native CSR PCG iterations="),
+          "B settings not saved");
+    reopen(b);
+    solveNative("BReopen");
+    auto change = [&](int module, QString command, double value) {
+        selectModule(module);
+        QTimer::singleShot(20, [value] { find<QDoubleSpinBox>(*QApplication::activeModalWidget())->setValue(value); });
+        acceptDialog();
+        run(command);
+        check(!resultsAction->isEnabled(), "old result should be invalid");
+    };
+    change(1, "native.property", 200000);
+    selectModule(6);
+    check(find<QAction>(window, "solveInput")->isEnabled(), "material invalidated mesh");
+    solveNative("BMaterial");
+    change(4, "native.pressure", 2);
+    solveNative("BPressure");
+    mesh(10);
+    solveNative("BSeed");
+    change(0, "part.edit", 105);
+    selectModule(6);
+    check(!find<QAction>(window, "solveInput")->isEnabled(), "geometry did not invalidate mesh");
+    mesh(8);
+    solveNative("BGeometry");
+    saveStudy("modified");
+    const auto bad = tmp.filePath("bad.caeproj");
+    {
+        QFile f(bad);
+        check(f.open(QIODevice::WriteOnly), "bad project");
+        f.write("{broken");
+    }
+    acceptDialog(bad);
+    run("project.open");
+    check(log->toPlainText().contains(QStringLiteral("工程打开失败")) && resultsAction->isEnabled(),
+          "Bad project damaged current model");
+    document.study.fixed = "UnknownFace";
+    document.save(bad);
+    reopen(bad);
+    run("native.submit");
+    check(log->toPlainText().contains(QStringLiteral("无法提交")) && !resultsAction->isEnabled(), "Missing region diagnostic");
+    document.study.fixed = "XMin";
+    document.study.driven = "YMax";
+    document.study.pressure = false;
+    document.save(bad);
+    reopen(bad);
+    run("native.submit");
+    auto *submit = find<QAction>(window, "solveInput");
+    if (!submit->isEnabled()) {
+        QEventLoop loop;
+        QObject::connect(submit, &QAction::enabledChanged, &loop, &QEventLoop::quit);
+        QTimer::singleShot(5000, &loop, &QEventLoop::quit);
+        loop.exec();
+    }
+    check(log->toPlainText().contains("Conflicting prescribed displacement") && !resultsAction->isEnabled(), "Job failure diagnostic");
     window.close();
     std::cout << "Workbench smoke test passed" << std::endl;
     return 0;

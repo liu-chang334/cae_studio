@@ -1,14 +1,17 @@
 #pragma once
 
-#include "SparseMatrix.h"
+#include "Csr.h"
 
 namespace linalg {
 
-// 自编对角缩放、IC(0) 预条件和共轭梯度。Eigen 稀疏矩阵只作输入。
+struct PcgStats {
+    std::size_t iterations = 0;
+    const char *reason = "zero RHS";
+};
 class NativeSparsePcg {
 public:
-    void factorize(const SparseMatrixX &matrix);
-    VectorX solve(const VectorX &rhs) const;
+    void factorize(const Csr &matrix);
+    VectorX solve(const VectorX &rhs, PcgStats *stats = nullptr) const;
 
 private:
     bool factorizeIncomplete(double shift);
@@ -16,7 +19,7 @@ private:
     void applyPreconditioner(const VectorX &residual, VectorX &result) const;
 
     std::vector<std::size_t> rowOffsets_;
-    std::vector<SparseMatrixX::StorageIndex> columns_;
+    std::vector<std::size_t> columns_;
     VectorX values_;
     VectorX scaling_;
     VectorX lower_;

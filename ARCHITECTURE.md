@@ -13,6 +13,14 @@
   - [4.3. 显式动力分析](#43-显式动力分析)
   - [4.4. 线弹性模态分析](#44-线弹性模态分析)
 
+## 原生单部件工程
+
+- `CAEGeometry` 用 OCCT 构造精确实体，给基体平面和孔壁标注几何角色。每次重建后按角色重绑区域。显示三角片、VTK 网格和求解网格分别管理。
+- `CAEModel` 的 `blockMesh` 与 `plateMesh` 生成 MeshData、节点集和按 Abaqus 局部面编号记录的边界。单孔板从上下端面的精确直线与圆边读取轮廓，矩形子区和孔周条带独立保留约束边，挤出棱柱按全局节点顺序切分。
+- `staticModel` 把材料、区域、边界条件与载荷装入 FEModel。`pressureForces` 对外向定序的单元面计算一致节点力，四边形使用双线性形函数与 2×2 Gauss 积分，平面三角形解析积分。完整外力进入 originalRhs。
+- `CAESolver` 为 GUI、CLI 和回归测试提供同一份 INP、单元、装配、solveSteps 和 StepResultIO 实现。`CAENative` 仅用 C++17。单个无耦合线弹性静力步选自研稀疏约化时，装配、约化、矩阵向量乘、IC(0)、PCG 和原系统残差都使用自有 CSR。其他静力组合沿用原装配及适配器，模态路径保持直接法。
+- [MainWindowNative](ui/src/MainWindowNative.cpp) 按值提交内存模型，在完成回调比较版本号并接收本次 StepResult。切换模块可回看结果，编辑设置会使结果失效。[工程读写](io/src/NativeProject.cpp) 使用版本化 JSON 和 QSaveFile，结果只保存在内存，重开后重建网格并复算。下文的文件指纹与 .results 时序适用于 INP 工作目录。
+
 ## 1. 后台求解->结果持久化
 ### 1.1. 时序图
 

@@ -70,6 +70,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setupResultPopup();
     setupActions();
     addView();
+    setupNative();
     updateActionStates();
     setMinimumSize(850, 560);
     resize(1280, 820);
@@ -90,6 +91,7 @@ void MainWindow::appendLog(const QString &message) {
     QString entry = message;
     entry.replace(QLatin1Char('\n'), QStringLiteral("\n") + prefix);
     logWidget_->appendPlainText(prefix + entry);
+    logWidget_->moveCursor(QTextCursor::End);
 }
 
 void MainWindow::setupStepSelector() {
@@ -179,6 +181,8 @@ void MainWindow::setupResultPopup() {
     stepCombo_ = new QComboBox(card);
     fieldCombo_ = new QComboBox(card);
     componentCombo_ = new QComboBox(card);
+    fieldCombo_->setObjectName("FieldSelector");
+    componentCombo_->setObjectName("ComponentSelector");
     fieldCombo_->setPlaceholderText(tr("无场输出"));
     componentCombo_->setPlaceholderText(tr("选择结果分量"));
     for (auto *combo : {stepCombo_, fieldCombo_, componentCombo_})
@@ -640,11 +644,16 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
             }
         }
         resultGrid_ = nullptr;
-        resultSteps_.clear();
+        if (!native_) resultSteps_.clear();
         legacyFrames_.clear();
         displacementFingerprint_.clear();
     }
     workspace_ = workspace;
+    if (workspace == Workspace::Postprocess) module_ = Visualization;
+    else if (workspace == Workspace::Part) module_ = Part;
+    else if (!native_) module_ = Input;
+    else if (workspace == Workspace::Solve) module_ = Job;
+    else if (module_ != Job) module_ = Mesh;
     if (changed)
         layoutViews();
     if (workspace_ == Workspace::Postprocess)
@@ -660,7 +669,7 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
 void MainWindow::updateActionStates() {
     const bool hasModel = workspace_ != Workspace::Part && modelGrid_.GetPointer() != nullptr && !workingDirectory_.isEmpty();
     const bool hasFullModel = hasModel && !meshOnlyPreview_;
-    const bool hasResultFile = QFileInfo(resultFilePath_).isFile() || QFileInfo(legacyResultPath_).isFile();
+    const bool hasResultFile = hasResults();
     openAction_->setEnabled(!solving_);
     solveAction_->setEnabled(hasFullModel && !solving_);
     stepsAction_->setEnabled(hasFullModel && !currentModel_.steps.empty());
@@ -672,7 +681,8 @@ void MainWindow::updateActionStates() {
     showBoundariesAction_->setEnabled(hasFullModel);
     edgeWaveAction_->setEnabled(hasModel);
     sectionAction_->setEnabled(hasModel);
-    solveAction_->setToolTip(solving_ ? tr("正在求解并保存结果…") : tr("求解设置 · F5"));
+    solveAction_->setText(native_ ? tr("提交作业") : tr("求解设置"));
+    solveAction_->setToolTip(solving_ ? tr("正在求解…") : solveAction_->text() + " · F5");
     viewResultsAction_->setChecked(workspace_ == Workspace::Postprocess && componentCombo_->currentIndex() >= 0 &&
                                    contourCheck_->isChecked());
     syncWorkbench();
@@ -820,6 +830,9 @@ void MainWindow::onOpenFile() {
         sectionAction_->setChecked(false);
         delete sectionDialog_;
         sectionDialog_ = nullptr;
+        module_ = Input;
+        native_.reset();
+        meshedSolid_.reset();
         workingDirectory_ = directory.absolutePath();  // 更新当前工作目录
         inputFilePath_ = inputPath;  // 保存inp文件绝对路径
         inputFingerprint_ = inputHash;  // 保存inp文件指纹
@@ -879,6 +892,7 @@ void MainWindow::onOpenFile() {
 
 bool MainWindow::loadSavedResults() {
     QString error;
+    if (!native_) {
     const QByteArray currentHash = DisplacementResultIO::fingerprint(inputFilePath_, error);
     if (currentHash.isEmpty() || currentHash != inputFingerprint_) {
         if (error.isEmpty())
@@ -917,6 +931,7 @@ bool MainWindow::loadSavedResults() {
             }
         }
     }
+    }
     if (resultSteps_.empty()) {
         QMessageBox::warning(this, tr("结果读取失败"), error);
         return false;
@@ -938,7 +953,7 @@ bool MainWindow::loadSavedResults() {
     }
     if (!showResultStep()) {
         resultGrid_ = nullptr;
-        resultSteps_.clear();
+        if (!native_) resultSteps_.clear();
         legacyFrames_.clear();
         displacementFingerprint_.clear();
         QMessageBox::warning(this, tr("结果读取失败"), tr("结果帧与网格尺寸不一致。"));
@@ -1100,6 +1115,7 @@ void MainWindow::updateDeformation() {
 }
 
 void MainWindow::onSolve() {
+    if (native_) return submitNative();
     if (meshOnlyPreview_ || solving_ || !modelGrid_ || resultFilePath_.isEmpty())
         return;  // 如果是网格预览模式/正在求解/vtk网格为空/没有设置结果文件路径, 则不求解直接返回
     const auto *step = currentModel_.primaryStep();
@@ -1189,6 +1205,8 @@ void MainWindow::onSolve() {
                                                                      .arg(seconds, 0, 'f', 2));
                                           });
             QString error;
+            for (const auto &step : steps)
+                if (!step.report.backend.empty()) progress.addResult(QString::fromStdString(step.report.summary()));
             if (!StepResultIO::save(outputPath, model.mesh, steps, inputHash, error)) {
                 progress.addResult(error);
                 return;

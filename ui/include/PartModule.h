@@ -4,6 +4,7 @@
 #include <QUndoStack>
 #include <QWidget>
 #include <memory>
+#include <functional>
 
 class PartViewport;
 class QComboBox;
@@ -23,6 +24,13 @@ public:
     void restoreTreeSelection();
     void setupContext(QWidget *row);
     bool confirmClose();
+    std::function<bool()> confirmProject;
+    void restoreProject(QString name, cad::Parameters p, std::shared_ptr<const cad::Solid> solid);
+    QString partName() const { return parts_.size()==1 ? parts_.front().name : QString{}; }
+    void markSaved() { history_.setClean(); }
+    const cad::Parameters *parameters() const { return parts_.size()==1 ? &parts_.front().params : nullptr; }
+    std::shared_ptr<const cad::Solid> solid() const { return parts_.size()==1 ? parts_.front().solid : nullptr; }
+    int selectedRegion() const { return selectedRegion_; }
     void fit();
     void activateTreeItem(QTreeWidgetItem *item, bool edit);
     void treeMenu(QTreeWidgetItem *item, const QPoint &global);
@@ -33,6 +41,7 @@ signals:
     void message(const QString &text);
     void changed();
     void openInp();
+    void documentReplaced();
 
 private:
     struct Part {
@@ -55,6 +64,7 @@ private:
     void open();
     void reset(Parts parts, const QString &path);
 
+    int selectedRegion_ = -1;
     Parts parts_;
     int current_ = -1;
     int feature_ = -1;

@@ -6,11 +6,76 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <map>
+#include <numeric>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 #include <vector>
 
+std::string StaticReport::summary() const {
+    if (backend.empty())
+        return {};
+    std::ostringstream out;
+    out << backend << " iterations=" << iterations << " " << reason << " ||Ku-F||_free=" << freeNorm << " relative=" << relative;
+    return out.str();
+}
+
 namespace {
+// Test the six rigid motions on each connected solid before PCG, even at zero load.
+void checkSupports(const RawLinearSystem &system) {
+    const auto n = system.prescribedValues.size() / 3;
+    std::vector<std::size_t> parent(n);
+    std::iota(parent.begin(), parent.end(), 0);
+    auto root = [&](std::size_t i) {
+        while (parent[i] != i) {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        return i;
+    };
+    std::vector<std::array<double, 3>> points(n);
+    for (const auto &e : system.elementDefinitions) {
+        const auto &nodes = e.element->nodes();
+        for (std::size_t j = 0; j < nodes.size(); ++j) {
+            const auto i = e.globalDofs[3 * j] / 3;
+            points[i] = nodes[j].coordinates;
+            parent[root(i)] = root(e.globalDofs[0] / 3);
+        }
+    }
+    using Motion = std::array<double, 6>;
+    std::map<std::size_t, std::vector<Motion>> basis;
+    for (std::size_t i = 0; i < n; ++i) {
+        auto &rows = basis[root(i)];
+        if (rows.size() == 6)
+            continue;
+        auto p = points[i];
+        for (int d = 0; d < 3; ++d)
+            p[d] -= points[root(i)][d];
+        for (int d = 0; d < 3; ++d)
+            if (system.prescribedValues[3 * i + d]) {
+                Motion row{};
+                row[d] = 1;
+                row[3 + (d + 1) % 3] = p[(d + 2) % 3];
+                row[3 + (d + 2) % 3] = -p[(d + 1) % 3];
+                for (const auto &b : rows) {
+                    double proj = std::inner_product(row.begin(), row.end(), b.begin(), 0.);
+                    for (int j = 0; j < 6; ++j)
+                        row[j] -= proj * b[j];
+                }
+                const auto norm = std::sqrt(std::inner_product(row.begin(), row.end(), row.begin(), 0.));
+                if (norm > 1e-9) {
+                    for (auto &v : row)
+                        v /= norm;
+                    rows.push_back(row);
+                }
+            }
+    }
+    for (const auto &[component, rows] : basis)
+        if (rows.size() < 6)
+            throw std::domain_error("Native PCG: underconstrained component, rigid body modes remain (support rank " +
+                                    std::to_string(rows.size()) + "/6)");
+}
 
 struct ConstraintIndices {
     std::vector<std::size_t> freeIndices;
@@ -132,18 +197,18 @@ struct LinearStaticSolver::SparseFactorization {
         factor.emplace(penalized, sparseMethod).factorize(penalized);
     }
 
-    linalg::VectorX solve(const RawLinearSystem &system, const ConstraintIndices &indices) const {
+    linalg::VectorX solve(const RawLinearSystem &system, const ConstraintIndices &indices, linalg::PcgStats *stats) const {
         if (constraintMethod == LinearStaticConstraintMethod::Penalty) {
             if (!factor)
                 return {};
             if (sparseMethod != linalg::SparseSolverMethod::NativePcg || prescribed.empty())
-                return factor->solve(penaltyRhs(system, prescribed, penalty));
+                return factor->solve(penaltyRhs(system, prescribed, penalty), stats);
             // 以指定位移为基准求修正量，避免乘大数产生的大右端项掩盖自由自由度的残差。
             auto displacements = prescribedDisplacements(system, indices);
             auto residual = linalg::multiply(*original, displacements);
             for (std::size_t i = 0; i < residual.size(); ++i)
                 residual[i] = system.originalRhs[i] - residual[i];
-            const auto correction = factor->solve(residual);
+            const auto correction = factor->solve(residual, stats);
             for (std::size_t i = 0; i < correction.size(); ++i)
                 displacements[i] += correction[i];
             return displacements;
@@ -153,13 +218,13 @@ struct LinearStaticSolver::SparseFactorization {
         if (!factor)
             return displacements;
         if (prescribed.empty())
-            return factor->solve(system.originalRhs);
+            return factor->solve(system.originalRhs, stats);
         const auto constrainedForces = linalg::multiply(*original, displacements);
         linalg::VectorX reducedRhs;
         reducedRhs.reserve(indices.freeIndices.size());
         for (const auto dof : indices.freeIndices)
             reducedRhs.push_back(system.originalRhs[dof] - constrainedForces[dof]);
-        const auto reduced = factor->solve(reducedRhs);
+        const auto reduced = factor->solve(reducedRhs, stats);
         for (std::size_t i = 0; i < reduced.size(); ++i)
             displacements[indices.freeIndices[i]] = reduced[i];
         return displacements;
@@ -179,7 +244,7 @@ struct LinearStaticSolver::SparseFactorization {
 };
 
 const linalg::SparseSystemSolver &LinearStaticSolver::prepareReduction(const RawLinearSystem &system,
-                                                                     linalg::SparseSolverMethod method) {
+                                                                       linalg::SparseSolverMethod method) {
     const auto &matrix = std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
     if (!matrix)
         throw std::invalid_argument("Modal reduction requires a stiffness matrix");
@@ -204,13 +269,34 @@ const LinearStaticResult &LinearStaticSolver::solve(const RawLinearSystem &syste
     if (constraintMethod != LinearStaticConstraintMethod::Reduction && constraintMethod != LinearStaticConstraintMethod::Penalty)
         throw std::invalid_argument("Unsupported linear static constraint method");
     const auto *dense = std::get_if<linalg::MatrixX>(&system.originalCoefficientMatrix);  // 获取矩阵存储方法
-    const auto sparse = dense ? nullptr : std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
-    if (!dense && !sparse)
-        throw std::invalid_argument("Sparse system requires a coefficient matrix");
-    const auto indices =
-        collectConstraintIndices(system, dense ? dense->rows() : sparse->rows(), dense ? dense->cols() : sparse->cols());
+    const auto *csr = std::get_if<RawLinearSystem::NativeCoefficients>(&system.originalCoefficientMatrix);
+    const auto sparse = dense || csr ? nullptr : std::get<RawLinearSystem::SparseCoefficients>(system.originalCoefficientMatrix);
+    if (!dense && !sparse && !(csr && *csr))
+        throw std::invalid_argument("Missing stiffness");
+    const auto indices = collectConstraintIndices(system,
+                                                  dense ? dense->rows()
+                                                  : csr ? (*csr)->size()
+                                                        : sparse->rows(),
+                                                  dense ? dense->cols()
+                                                  : csr ? (*csr)->size()
+                                                        : sparse->cols());
     linalg::VectorX displacements;
-    if (dense) {
+    linalg::PcgStats stats;
+    if (csr) {
+        if (sparseMethod != linalg::SparseSolverMethod::NativePcg || constraintMethod != LinearStaticConstraintMethod::Reduction)
+            throw std::invalid_argument("CSR requires Native PCG reduction");
+        checkSupports(system);
+        displacements = prescribedDisplacements(system, indices);
+        const auto fixed = (*csr)->multiply(displacements);
+        linalg::VectorX rhs;
+        for (auto i : indices.freeIndices)
+            rhs.push_back(system.originalRhs[i] - fixed[i]);
+        linalg::NativeSparsePcg pcg;
+        pcg.factorize((*csr)->principal(indices.freeIndices));
+        const auto x = pcg.solve(rhs, &stats);
+        for (std::size_t j = 0; j < x.size(); ++j)
+            displacements[indices.freeIndices[j]] = x[j];
+    } else if (dense) {
         sparseFactorization_.reset();
         displacements = constraintMethod == LinearStaticConstraintMethod::Reduction ? solveDenseByReduction(*dense, system, indices)
                                                                                     : solveDenseByPenalty(*dense, system, indices);
@@ -219,25 +305,44 @@ const LinearStaticResult &LinearStaticSolver::solve(const RawLinearSystem &syste
             sparseFactorization_.reset();
             sparseFactorization_ = std::make_shared<SparseFactorization>(sparse, indices, constraintMethod, sparseMethod);
         }
-        displacements = sparseFactorization_->solve(system, indices);
+        displacements = sparseFactorization_->solve(system, indices, &stats);
     }
     // 02. 计算反应力
     const auto &b = system.originalRhs;
     LinearStaticResult result{std::move(displacements), {}};
+    const auto multiply = [&](const linalg::VectorX &x) {
+        if (csr)
+            return (*csr)->multiply(x);
+        if (sparse)
+            return linalg::multiply(*sparse, x);
+        linalg::VectorX y(x.size());
+        for (std::size_t i = 0; i < x.size(); ++i)
+            for (std::size_t j = 0; j < x.size(); ++j)
+                y[i] += (*dense)(i, j) * x[j];
+        return y;
+    };
+    const auto internal = multiply(result.displacements);
+    const auto fixed = multiply(prescribedDisplacements(system, indices));
+    auto &report = result.report;
+    report.backend = dense                                                   ? "Dense Cholesky"
+                     : csr                                                   ? "Native CSR PCG"
+                     : sparseMethod == linalg::SparseSolverMethod::NativePcg ? "Native PCG (adapter)"
+                     : sparseMethod == linalg::SparseSolverMethod::Pardiso   ? "PARDISO"
+                                                                             : "Eigen Cholesky";
+    report.iterations = stats.iterations;
+    report.reason = !dense && sparseMethod == linalg::SparseSolverMethod::NativePcg ? stats.reason : "direct";
+    double scale = 0;
+    for (auto i : indices.freeIndices) {
+        report.freeNorm = std::hypot(report.freeNorm, internal[i] - b[i]);
+        scale = std::hypot(scale, b[i] - fixed[i]);
+    }
+    report.relative = report.freeNorm / std::max(1., scale);
+    if (!std::isfinite(report.relative))
+        throw std::domain_error("Nonfinite original residual");
     if (fields.reaction || fields.reactionMoment) {
-        result.reactions.assign(b.size(), 0.0);
-        if (sparse && !indices.prescribedIndices.empty()) {
-            const auto internal = linalg::multiply(*sparse, result.displacements);
-            for (const auto row : indices.prescribedIndices)
-                result.reactions[row] = internal[row] - b[row];
-        } else if (dense) {
-            for (const auto row : indices.prescribedIndices) {
-                double reaction = -b[row];
-                for (std::size_t col = 0; col < b.size(); ++col)
-                    reaction += (*dense)(row, col) * result.displacements[col];
-                result.reactions[row] = reaction;
-            }
-        }
+        result.reactions.assign(b.size(), 0.);
+        for (auto i : indices.prescribedIndices)
+            result.reactions[i] = internal[i] - b[i];
     }
     if (const auto &kinematic = system.kinematicDofs) {
         if (fields.rotation)

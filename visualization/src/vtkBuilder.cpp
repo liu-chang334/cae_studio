@@ -3,6 +3,7 @@
 #include "FEModel.h"
 #include "LinearStaticSolver.h"
 #include "StepAnalysis.h"
+#include "Pressure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +24,8 @@ ConditionSymbols vtkBuilder::buildConditionSymbols(const FEModel &model, const A
         step = model.primaryStep();
     if (!step)
         return symbols;
+    for (const auto &[id, force] : pressureForces(model, *step))
+        symbols[id].forces = force;
     for (const auto &load : step->loads) {
         if (load.degreeOfFreedom < 1 || load.degreeOfFreedom > 3 || load.magnitude == 0.0)
             continue;

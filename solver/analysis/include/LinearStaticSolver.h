@@ -28,12 +28,20 @@ enum class LinearStaticConstraintMethod {
 /**
  * @brief 线性静力求解结果
  */
+struct StaticReport {
+    std::string backend, reason;
+    std::size_t iterations = 0;
+    double freeNorm = 0, relative = 0;
+    std::string summary() const;
+};
+
 struct LinearStaticResult {
     linalg::VectorX displacements;  // 位移
     linalg::VectorX reactions;  // 支反力
     std::optional<ElasticResultFrame> elasticFrame;
     linalg::VectorX rotations;
     linalg::VectorX reactionMoments;
+    StaticReport report;
 };
 
 /**

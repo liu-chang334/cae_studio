@@ -280,7 +280,7 @@ public:
     int rowCount(const QModelIndex &parent = {}) const override {
         if (parent.isValid() || !step_)
             return 0;
-        return static_cast<int>(loads_ ? step_->loads.size() : step_->boundaries.size() + model_.kinematicCouplings.size());
+        return static_cast<int>(loads_ ? step_->loads.size() + step_->pressures.size() : step_->boundaries.size() + model_.kinematicCouplings.size());
     }
 
     int columnCount(const QModelIndex &parent = {}) const override {
@@ -302,7 +302,8 @@ public:
         const int col = index.column();
         if (col == 5) {
             const bool coupling = !loads_ && row >= step_->boundaries.size();
-            const bool local = row < (loads_ ? info_->localLoads : info_->localBoundaries);
+            const bool local = loads_ ? (row >= step_->loads.size() || row + step_->pressures.size() < info_->localLoads)
+                                      : row < info_->localBoundaries;
             if (role == OriginRole) {
                 if (coupling)
                     return static_cast<int>(Origin::Default);
@@ -326,6 +327,12 @@ public:
             const auto &coupling = model_.kinematicCouplings[row - step_->boundaries.size()];
             return QStringList{QString::fromStdString(coupling.name), QString::number(coupling.surfaceNodes.size()),
                                "1–6", tr("参考点 %1").arg(coupling.referenceNode), tr("运动耦合")}.at(col);
+        }
+        if (loads_ && row >= step_->loads.size()) {
+            const auto &pressure = step_->pressures[row - step_->loads.size()];
+            return QStringList{QString::fromStdString(pressure.surface),
+                               tr("%1 个面").arg(model_.surfaces.at(pressure.surface).size()),
+                               tr("压力 · 向内为正"), number(pressure.value), tr("恒定")}.at(col);
         }
         const auto &target = loads_ ? step_->loads[row].target : step_->boundaries[row].target;
         const int dof = loads_ ? step_->loads[row].degreeOfFreedom : step_->boundaries[row].degreeOfFreedom;
@@ -417,10 +424,10 @@ StepManagerDialog::StepManagerDialog(const FEModel &model, const std::vector<Aba
         const auto &out = step.output;
         const auto fields = nodalFields(out.fields) + elementFields(out.fields);
         addRow(steps, {QString::number(steps->rowCount() + 1), QString::fromStdString(step.name),
-                       procedure(step, plastic), durationOrModes(step), QString::number(step.loads.size()),
+                       procedure(step, plastic), durationOrModes(step), QString::number(step.loads.size() + step.pressures.size()),
                        QString::number(step.boundaries.size() + model.kinematicCouplings.size()),
                        out.frequency == 0 || fields.isEmpty() ? tr("关闭") : fields.join(", ")});
-        connectSource(steps, row, 4, conditionRelation(source, step.loads.size(), true), rows, 1);
+        connectSource(steps, row, 4, conditionRelation(source, step.loads.size() + step.pressures.size(), true), rows, 1);
         auto boundaries = conditionRelation(source, step.boundaries.size(), false);
         if (!model.kinematicCouplings.empty()) {
             if (boundaries.origin == Origin::None)
@@ -546,7 +553,7 @@ void StepManagerDialog::showStep(int index) {
 
     loads_->setStep(step, info);
     boundaries_->setStep(step, info);
-    tabs_->setTabText(2, tr("集中荷载 (%1)").arg(loads_->rowCount()));
+    tabs_->setTabText(2, tr("荷载 (%1)").arg(loads_->rowCount()));
     tabs_->setTabText(3, tr("边界与耦合 (%1)").arg(boundaries_->rowCount()));
     tabs_->setTabToolTip(2, tr("参考值按单个节点列出。悬停在曲线名上查看时间和幅值。"));
     tabs_->setTabToolTip(3, tr("仅运动耦合参考点的转角约束参与计算。扰动步继承约束的增量为零。"));

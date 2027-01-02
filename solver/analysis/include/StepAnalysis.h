@@ -24,6 +24,7 @@ struct StepResult {
     std::string name;  // 分析步名
     ResultFields fields;  // 结果字段开关
     std::vector<FieldResultFrame> frames;  // 逐帧结果
+    StaticReport report;  // 作业日志，不改变已有结果格式
 };
 
 // 大型线弹性模型优先使用本机可用的并行直接法。

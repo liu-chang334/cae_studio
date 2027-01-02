@@ -20,6 +20,7 @@ struct Parameters {
 
 using Point = std::array<double, 3>;
 struct Face {
+    int region = -1;  // XMin, XMax, YMin, YMax, ZMin, ZMax, Hole
     double area;
     std::vector<Point> points;
     std::vector<std::array<int, 3>> triangles;
@@ -36,4 +37,5 @@ struct Solid {
 
 // 构造失败抛出 std::runtime_error，不修改原实体。
 Solid build(const Parameters &parameters);
+Parameters plateProfile(const Solid &solid);
 }  // namespace cad

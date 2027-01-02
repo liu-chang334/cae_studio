@@ -17,6 +17,9 @@ if (Test-Path -LiteralPath (Join-Path $dist 'mkl')) {
 }
 $required = @(
     'CAEStudio.exe'
+    'cae-solve.exe'
+    'examples\A.caeproj'
+    'examples\B.caeproj'
     'qt.conf'
     'bin\bin.manifest'
     'bin\Qt6Core.dll'

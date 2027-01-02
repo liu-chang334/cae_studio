@@ -44,41 +44,20 @@ message(STATUS "Qt6_DIR: ${Qt6_DIR}")
 message(STATUS "VTK_DIR: ${VTK_DIR}")
 
 # 将公共矩阵运算编译成静态库
+add_subdirectory(solver/math)
 add_library(CAEMath STATIC solver/math/src/Matrix.cpp solver/math/src/SparseMatrix.cpp
-    solver/math/src/NativeSparsePcg.cpp solver/math/src/PardisoSolver.cpp)
+    solver/math/src/PardisoSolver.cpp)
 
 # 让CAEMath及链接它的目标能找到公开头文件
 target_include_directories(CAEMath PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/solver/math/include")
-target_link_libraries(CAEMath PUBLIC VTK::eigen)
+target_link_libraries(CAEMath PUBLIC VTK::eigen CAENative)
 
 # 数学库关闭该目标的AUTOMOC
 set_target_properties(CAEMath PROPERTIES AUTOMOC OFF)
 
-add_subdirectory(geometry)
-# 添加cmake子目录
-add_subdirectory(test)
-
-# 主程序与桌面交互回归测试共用同一份窗口实现和图标资源。
-add_library(CAEWorkbench STATIC
-  ui/src/MainWindow.cpp
-  ui/src/MainWindowViews.cpp
-  ui/src/MainWindowLayout.cpp
-  ui/src/PartModule.cpp
-  ui/src/PartViewport.cpp
-  ui/include/PartModule.h
-  ui/include/PartViewport.h
-  ui/src/StepManagerDialog.cpp
-  ui/src/SectionDialog.cpp
-  ui/src/SolveSettingsDialog.cpp
-  ui/src/MinimalUi.cpp
-  ui/src/MeshViewport.cpp
-  
-  visualization/src/vtkScene.cpp
-  visualization/src/vtkBuilder.cpp
-
+add_library(CAESolver STATIC
   io/src/AbaqusInpReader.cpp
-  io/src/DisplacementResultIO.cpp
-  io/src/ElasticResultIO.cpp
+  io/src/InputFingerprint.cpp
   io/src/StepResultIO.cpp
 
   solver/elements/src/C3D8Element.cpp # C3D8单元几何计算实现
@@ -93,19 +72,62 @@ add_library(CAEWorkbench STATIC
   solver/analysis/src/LinearStaticSolver.cpp # 线性静力求解器实现
   solver/analysis/src/StepAnalysis.cpp
   solver/analysis/src/ModalSolver.cpp
+  solver/analysis/src/Pressure.cpp
   solver/analysis/src/StiffnessAssembly.cpp
   solver/analysis/src/KinematicDofs.cpp
+)
+target_include_directories(CAESolver PUBLIC
+  "${CMAKE_CURRENT_SOURCE_DIR}/io/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/model/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/solver/elements/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/solver/materials/include"
+  "${CMAKE_CURRENT_SOURCE_DIR}/solver/analysis/include"
+)
+target_link_libraries(CAESolver PUBLIC CAEMath Qt6::Core)
+set_target_properties(CAESolver PROPERTIES AUTOMOC OFF)
+if(MSVC)
+    target_compile_options(CAESolver PRIVATE /MP8)
+endif()
+
+add_subdirectory(geometry)
+add_library(CAEModel STATIC model/src/PlateMesh.cpp model/src/PartMesh.cpp model/src/Study.cpp)
+target_link_libraries(CAEModel PUBLIC CAEGeometry CAESolver)
+set_target_properties(CAEModel PROPERTIES AUTOMOC OFF)
+add_executable(cae-solve cli/main.cpp)
+target_link_libraries(cae-solve PRIVATE CAESolver)
+if(WIN32)
+    add_custom_command(TARGET cae-solve POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:Qt6::Core>" "$<TARGET_FILE_DIR:cae-solve>")
+endif()
+
+# 主程序与桌面交互回归测试共用同一份窗口实现和图标资源。
+add_library(CAEWorkbench STATIC
+  ui/src/MainWindow.cpp
+  ui/src/MainWindowNative.cpp
+  ui/src/MainWindowProject.cpp
+  io/src/NativeProject.cpp
+  ui/src/MainWindowViews.cpp
+  ui/src/MainWindowLayout.cpp
+  ui/src/PartModule.cpp
+  ui/src/PartViewport.cpp
+  ui/include/PartModule.h
+  ui/include/PartViewport.h
+  ui/src/StepManagerDialog.cpp
+  ui/src/SectionDialog.cpp
+  ui/src/SolveSettingsDialog.cpp
+  ui/src/MinimalUi.cpp
+  ui/src/MeshViewport.cpp
+  
+  io/src/DisplacementResultIO.cpp
+  io/src/ElasticResultIO.cpp
+  visualization/src/vtkScene.cpp
+  visualization/src/vtkBuilder.cpp
 )
 
 # 添加头文件搜索路径
 target_include_directories(CAEWorkbench PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/ui/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/visualization/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/io/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/model/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/solver/elements/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/solver/materials/include"
-  "${CMAKE_CURRENT_SOURCE_DIR}/solver/analysis/include"
 )
 
 # 将含有 Q_OBJECT 的头文件加入目标，供 AUTOMOC 扫描
@@ -118,8 +140,7 @@ target_sources(CAEWorkbench PRIVATE
 
 # 链接 Qt + VTK
 target_link_libraries(CAEWorkbench PUBLIC
-  CAEGeometry
-  CAEMath # 链接公共矩阵运算库
+  CAEModel
   
   Qt6::Widgets
   Qt6::Concurrent
@@ -140,7 +161,12 @@ target_link_libraries(CAEStudio PRIVATE CAEWorkbench)
 # 窗口测试需要支持 OpenGL 的桌面。在开发机构建此目标时才运行。
 add_executable(WorkbenchSmoke EXCLUDE_FROM_ALL test/WorkbenchSmoke.cpp resources/icons.qrc)
 target_link_libraries(WorkbenchSmoke PRIVATE CAEWorkbench)
+add_dependencies(CAEStudio cae-solve)
 add_dependencies(WorkbenchSmoke CAEStudio)
+if(MSVC)
+    target_compile_options(CAEWorkbench PRIVATE /MP6)
+endif()
+add_subdirectory(test)
 
 # 检查生成平台
 if (MSVC AND CMAKE_GENERATOR_PLATFORM)
@@ -151,7 +177,12 @@ endif()
 if(WIN32)
 
     # Windows 在进入 main 之前通过私有程序集定位 bin 中的 DLL。
-    target_sources(CAEStudio PRIVATE resources/CAEStudio.manifest)
+    foreach(exe CAEStudio cae-solve WorkbenchSmoke)
+        target_sources(${exe} PRIVATE resources/CAEStudio.manifest)
+    endforeach()
+    install(TARGETS cae-solve RUNTIME DESTINATION .)
+    install(FILES examples/A.caeproj examples/B.caeproj examples/plate-with-hole.cspart examples/plateB1.inp
+            DESTINATION examples)
     set(bin_manifest_header [=[<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="bin" version="1.0.0.0" />
 ]=])
@@ -218,6 +249,6 @@ if(WIN32)
         endforeach()
         file(WRITE "${bin_dir}/bin.manifest" "${bin_manifest}</assembly>\n")
         # Windows 根据 EXE 时间戳缓存程序集信息，更新依赖后需刷新。
-        file(TOUCH_NOCREATE "${QT_DEPLOY_PREFIX}/CAEStudio.exe")
+        file(TOUCH_NOCREATE "${QT_DEPLOY_PREFIX}/CAEStudio.exe" "${QT_DEPLOY_PREFIX}/cae-solve.exe")
     ]])
 endif()

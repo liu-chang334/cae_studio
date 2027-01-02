@@ -1,5 +1,6 @@
 #include "Part.h"
 
+#include <BRepAdaptor_Surface.hxx>
 #include <BRepAlgoAPI_Cut.hxx>
 #include <BRepCheck_Analyzer.hxx>
 #include <BRepGProp.hxx>
@@ -60,6 +61,15 @@ void triangulate(TopoDS_Shape &shape, double size, Solid &solid) {
         GProp_GProps props;
         BRepGProp::SurfaceProperties(face, props, 1e-8);
         surface.area = props.Mass();
+        BRepAdaptor_Surface exact(face);
+        if (exact.GetType() == GeomAbs_Plane) {
+            const auto normal = exact.Plane().Axis().Direction();
+            for (int axis = 0; axis < 3; ++axis)
+                if (std::abs(normal.Coord(axis + 1)) > 1 - 1e-10)
+                    surface.region = 2 * axis + (std::abs(props.CentreOfMass().Coord(axis + 1)) > 1e-7);
+        } else if (exact.GetType() == GeomAbs_Cylinder) {
+            surface.region = 6;
+        }
         solid.area += surface.area;
         for (int i = 1; i <= mesh->NbNodes(); ++i)
             surface.points.push_back(coordinates(mesh->Node(i).Transformed(location.Transformation())));

@@ -88,8 +88,9 @@ void MainWindow::setupWorkbench(QAction *fit, QAction *addView) {
     moduleCombo_ = new QComboBox;
     moduleCombo_->setObjectName("ModuleSelector");
     moduleCombo_->setAccessibleName(tr("模块"));
-    moduleCombo_->addItems({tr("部件"), tr("网格与分析"), tr("可视化")});
-    moduleCombo_->setFixedWidth(132);
+    moduleCombo_->addItems({tr("部件 · Part"),tr("属性 · Property"),tr("装配 · Assembly"),tr("分析步 · Step"),
+                            tr("载荷 · Load"),tr("网格 · Mesh"),tr("作业 · Job"),tr("可视化 · Visualization"),tr("导入 · INP")});
+    moduleCombo_->setFixedWidth(166);
     modelCombo_ = new QComboBox;
     modelCombo_->setObjectName("ModelSelector");
     modelCombo_->setAccessibleName(tr("模型"));
@@ -223,7 +224,7 @@ void MainWindow::setupWorkbench(QAction *fit, QAction *addView) {
                                     "Ctrl+S 保存参数和特征，Ctrl+Shift+O 打开部件文件。\n\n"
                                     "网格与分析    Ctrl+O 打开含一个 INP 的工作目录，Ctrl+I 查看分析步，F5 求解。\n"
                                     "可视化    Ctrl+R 查看结果，Ctrl+J 剖切。Ctrl+0 适应窗口。\n\n"
-                                    "部件和 INP 独立保存，当前部件不能直接划分有限元网格。"));
+                                    "部件和 INP 独立保存，使用有限元菜单设置部件分析。"));
     });
 
     connect(parts_, &PartModule::message, this, &MainWindow::appendLog);
@@ -232,22 +233,16 @@ void MainWindow::setupWorkbench(QAction *fit, QAction *addView) {
         if (workspace_ == Workspace::Part)
             syncWorkbench();
     });
-    connect(moduleCombo_, &QComboBox::activated, this, [this](int index) {
-        if (index == 0)
-            switchWorkspace(Workspace::Part);
-        else if (!modelGrid_)
-            onOpenFile();
-        else if (index == 1)
-            switchWorkspace(Workspace::Preprocess);
-        else
-            showResultOptions();
-        syncWorkbench();
-    });
+    connect(moduleCombo_,&QComboBox::activated,this,&MainWindow::selectModule);
     connect(modelCombo_, &QComboBox::activated, this,
             [this](int index) { switchWorkspace(index == 0 ? Workspace::Part : Workspace::Preprocess); });
     const auto activate = [this](QTreeWidgetItem *item, bool edit) {
         if (solving_)
             return;
+        if (item->data(0,Qt::UserRole+2).isValid()) {
+            selectModule(item->data(0,Qt::UserRole+2).toInt());
+            return;
+        }
         auto *parent = item;
         while (parent && parent != partRoot_ && parent != inputRoot_)
             parent = parent->parent();
@@ -273,7 +268,7 @@ void MainWindow::setupWorkbench(QAction *fit, QAction *addView) {
     connect(modelTree_, &QTreeWidget::itemDoubleClicked, this, [activate](auto *item, int) { activate(item, true); });
     connect(modelTree_, &QTreeWidget::customContextMenuRequested, this, [this](const QPoint &point) {
         auto *item = modelTree_->itemAt(point);
-        if (!item || solving_)
+        if (!item || solving_ || item->data(0,Qt::UserRole+2).isValid())
             return;
         auto *parent = item;
         while (parent && parent != partRoot_)
@@ -303,10 +298,11 @@ void MainWindow::rebuildInputTree() {
     inputRoot_ = nullptr;
     resultsTree_->clear();
     if (!modelGrid_) {
-        branch(resultsTree_->invisibleRootItem(), tr("尚未加载 INP"), "contour");
+        if (modelCombo_->count() > 1) modelCombo_->removeItem(1);
+        branch(resultsTree_->invisibleRootItem(), tr("尚未加载模型"), "contour");
         return;
     }
-    const auto name = QFileInfo(inputFilePath_).fileName();
+    const auto name = native_ ? tr("Model-1 · 网格") : QFileInfo(inputFilePath_).fileName();
     inputRoot_ = branch(partRoot_->parent(), name, "select-element");
     inputRoot_->setExpanded(true);
     if (modelCombo_->count() == 1)
@@ -330,7 +326,7 @@ void MainWindow::rebuildInputTree() {
         for (const auto &m : materials)
             branch(material, QString::fromStdString(m.name), "model");
         auto *steps = branch(inputRoot_, tr("分析步 (%1)").arg(currentModel_.steps.size()), "analysis-steps");
-        const bool saved = QFileInfo(resultFilePath_).isFile() || QFileInfo(legacyResultPath_).isFile();
+        const bool saved = this->hasResults();
         auto *results = branch(resultsTree_->invisibleRootItem(), saved ? name : tr("尚无分析结果"), "contour");
         if (saved)
             results->setData(0, Qt::UserRole, -1);
@@ -339,7 +335,7 @@ void MainWindow::rebuildInputTree() {
             const auto label = QString::fromStdString(step.name);
             auto *entry = branch(steps, label, "analysis-steps");
             entry->setData(0, Qt::UserRole, index);
-            branch(entry, tr("载荷 (%1)").arg(step.loads.size()), "show-loads");
+            branch(entry, tr("载荷 (%1)").arg(step.loads.size() + step.pressures.size()), "show-loads");
             branch(entry, tr("边界条件 (%1)").arg(step.boundaries.size()), "show-boundaries");
             if (saved)
                 branch(results, label, "contour")->setData(0, Qt::UserRole, index);
@@ -356,7 +352,7 @@ void MainWindow::syncWorkbench() {
     const bool part = workspace_ == Workspace::Part;
     const bool results = workspace_ == Workspace::Postprocess;
     const bool hasResults =
-        !meshOnlyPreview_ && modelGrid_ && (QFileInfo(resultFilePath_).isFile() || QFileInfo(legacyResultPath_).isFile());
+        !meshOnlyPreview_ && modelGrid_ && (this->hasResults());
     pages_->setCurrentIndex(part ? 0 : 1);
     parts_->setActive(part);
     partBar_->setEnabled(part);
@@ -366,8 +362,8 @@ void MainWindow::syncWorkbench() {
     stepPanel_->setVisible(!part);
     moduleCombo_->setEnabled(!solving_);
     modelCombo_->setEnabled(!solving_);
-    moduleCombo_->setCurrentIndex(part ? 0 : results ? 2 : 1);
-    enableItem(moduleCombo_, 2, hasResults);
+    moduleCombo_->setCurrentIndex(module_);
+    enableItem(moduleCombo_, Visualization, hasResults);
     modelCombo_->setCurrentIndex(part ? 0 : 1);
     modelCombo_->setToolTip(modelCombo_->currentText());
     {
@@ -392,6 +388,7 @@ void MainWindow::syncWorkbench() {
                      : results          ? tr("请选择分析步、输出变量和分量。Ctrl+R 打开云图设置。")
                      : meshOnlyPreview_ ? tr("仅预览网格。选择节点或单元查看详情，Ctrl+J 剖切。")
                                         : tr("选择节点或单元查看详情。Ctrl+I 查看分析步，F5 求解，Ctrl+R 查看结果。"));
+    refreshProject();
 }
 
 void MainWindow::closeEvent(QCloseEvent *event) {

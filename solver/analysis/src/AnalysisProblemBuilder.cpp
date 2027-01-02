@@ -7,6 +7,7 @@
 #include "LinearElastic.h"
 #include "MisesPlasticity.h"
 #include "StiffnessAssembly.h"
+#include "Pressure.h"
 
 #include <cmath>
 #include <stdexcept>
@@ -68,8 +69,8 @@ std::shared_ptr<const Material3D> resolveMaterial(MeshId elementId, const Materi
     return material;
 }
 
-AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model, linalg::MatrixStorage storage)
-    : model_(model), storage_(storage), hasPlasticity_(model.matDatabase.hasPlasticity()) {
+AnalysisProblemBuilder::AnalysisProblemBuilder(const FEModel &model, linalg::MatrixStorage storage, bool native)
+    : model_(model), storage_(storage), native_(native), hasPlasticity_(model.matDatabase.hasPlasticity()) {
     // 01. 构建节点源id->连续0-based节点索引映射表
     nodeIndexById_.reserve(model.mesh.nodes.size());
     for (std::size_t i = 0; i < model.mesh.nodes.size(); ++i) {
@@ -195,6 +196,9 @@ AnalysisProblemBuilder::NodalConditions AnalysisProblemBuilder::nodalConditions(
     const auto size = kinematicDofs_ ? kinematicDofs_->independentSize() : globalDofCount();
     NodalConditions conditions;
     conditions.forces.assign(size, 0.0);
+    for (const auto &[id, force] : pressureForces(model_, step))
+        for (int d = 0; d < 3; ++d)
+            conditions.forces[globalDofIndex(id, d + 1)] += force[d];
     conditions.prescribed.resize(size);
     std::unordered_map<std::string, std::size_t> amplitudeLoadIndices;
     for (const auto &load : step.loads) {
@@ -285,6 +289,21 @@ RawLinearSystem AnalysisProblemBuilder::buildElasticSystem(linalg::MatrixStorage
         if (kinematicDofs_)
             stiffness = kinematicDofs_->projectStiffness(stiffness);
         return {std::move(stiffness), {}, {}, std::move(elements), kinematicDofs_};
+    }
+    if (native_ && !kinematicDofs_) {
+        linalg::Csr::Pattern pattern(globalDofCount());
+        for (const auto &e : elements)
+            for (auto i : e.globalDofs)
+                pattern[i].insert(pattern[i].end(), e.globalDofs.begin(), e.globalDofs.end());
+        auto matrix = std::make_shared<linalg::Csr>(std::move(pattern));
+        for (const auto &e : elements) {
+            const auto k = e.element->computeElasticStiffness();
+            const auto &d = e.globalDofs;
+            for (std::size_t i = 0; i < d.size(); ++i)
+                for (std::size_t j = 0; j < d.size(); ++j)
+                    matrix->add(d[i], d[j], k(i,j));
+        }
+        return {matrix, {}, {}, std::move(elements), {}};
     }
     if (!sparseStiffness_) {
         auto stiffness = makeStiffnessPattern(globalDofCount(), elements);

@@ -2,6 +2,7 @@
 
 #include "AbaqusInpReader.h"
 #include "StepAnalysis.h"
+#include "NativeProject.h"
 #include "vtkBuilder.h"
 
 #include <QByteArray>
@@ -40,6 +41,8 @@ class MainWindow : public QMainWindow {
 public:
     explicit MainWindow(QWidget *parent = nullptr);
     ~MainWindow() override = default;
+    bool loadProject(const QString &path);
+    int checkProject(const QString &path);
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
@@ -62,6 +65,30 @@ private:
         Solve,  // 正在求解
         Postprocess  // 后处理
     };
+    void setupNative();
+    void editStudy(const QString &command);
+    void meshPart();
+    void displayMesh(cae::PartMesh grid);
+    void invalidateNative(bool geometry);
+    void submitNative();
+    bool hasResults() const;
+    enum Module { Part, Property, Assembly, Step, Load, Mesh, Job, Visualization, Input };
+    void selectModule(int module);
+    void refreshProject();
+    bool confirmProject();
+    bool saveProject(bool choose);
+    void openProject();
+    void activateStudy(const QString &command);
+    NativeProject project_;
+    QString projectPath_, jobStatus_;
+    bool projectDirty_ = false;
+    int module_ = Part;
+    QToolBar *studyBar_ = nullptr;
+    QLabel *studyHint_ = nullptr;
+    QList<QTreeWidgetItem *> studyItems_;
+    std::shared_ptr<const cad::Solid> meshedSolid_;
+    std::optional<cae::PartMesh> native_;
+    quint64 revision_ = 0;
     void setupLogWidget();
     void appendLog(const QString &message);
     void setupCentral();

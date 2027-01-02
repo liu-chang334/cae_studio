@@ -4,21 +4,80 @@
 
 ## 创建和编辑部件
 
-启动时主窗口最大化。顶部模块栏在**部件**、**网格与分析**、**可视化**之间切换。拖动左侧模型树右边和消息区上方的分隔条可调整大小。
+启动时主窗口最大化。顶部模块栏提供部件、属性、装配、分析步、载荷、网格、作业、可视化和 INP 导入入口。拖动左侧模型树右边和消息区上方的分隔条可调整大小。
 
 1. 按 `Ctrl+P` 或双击模型树中的**部件**。输入名称，选择长方体、圆柱体或球体。长方体从原点向正向延伸，圆柱体沿 Z 正方向拉伸，球心在原点。尺寸使用自行约定的一致长度单位。
 2. 选择**形状 → 切除通孔**，输入 XY 孔心及半径，沿 Z 轴贯穿整个实体。每个孔必须完全在投影轮廓内，孔之间不能相交或相切。
 3. 双击树中的基体或通孔修改尺寸。右键可删除通孔或整个部件。`Ctrl+Z` 撤销，`Ctrl+Y` 重做。单击实体表面高亮整面并查看面积。**部件 → 几何属性**显示体积、表面积和形心。
 4. `Ctrl+S` 将当前部件列表和特征参数写入 `.cspart` 文件。`Ctrl+Shift+O` 打开 [带孔板样例](examples/plate-with-hole.cspart)，它的体积约为 140575.222，形心为 (50, 25, 15)。
 
-用 `Ctrl+O` 打开已有 INP 工作目录，返回部件模块时保留当前的几何编辑。两种数据独立管理。部件视口的三角片仅用于显示，暂未提供几何到有限元网格的转换或 INP 导出。
+用 `Ctrl+O` 打开已有 INP 工作目录，返回部件模块时保留几何编辑。部件视口的三角片仅用于显示。原生工程和导入模型共用分析视口，切换分析模型后可回到部件重新划网。
+
+## 从空工程进行一次线弹性静力分析
+
+在顶部模块框或模型树中选择模块，再点击模块下方的命令。使用 mm、N、MPa 一致单位。可直接通过 **文件 → 打开工程**（`Ctrl+Alt+O`）载入 [A 长方体](examples/A.caeproj) 或 [B 带孔板](examples/B.caeproj)，也可将工程路径作为 CAEStudio.exe 的参数。
+
+| 模块 | A 单轴位移 | B 通孔板压力 |
+|---|---|---|
+| Part 部件 | 新建长方体 100 × 50 × 30 | 采用同一尺寸，再切除通孔，孔心 (50, 25)，半径 10，沿 Z 贯穿 |
+| Property 属性 | 整体实体截面，E = 210000，ν = 0 | E = 210000，ν = 0.3 |
+| Assembly 装配 | 启用 Instance-1 恒等实例 | 同 A |
+| Step 分析步 | 启用 Static-1 小变形静力步 | 同 A |
+| Load 载荷 | 固定 XMin，XMax 指定 U1 = 0.1 | 固定 XMin，XMax 均布面压力 +1，正值向内 |
+| Mesh 网格 | 全局种子 20 或 10，结构化 C3D8 | 种子 8，弦高上限 0.2，沿厚度挤出 C3D4 |
+| Job 作业 | 默认 Native CSR PCG，点击提交，查看消息区 | 同 A |
+| Visualization 可视化 | 查看 U1、RF1、S11 和 E11 | 查看 U1 和孔边 S11，可拾取单元查看积分点 |
+
+单击实体面可预选区域，也可以在对话框中按几何面名称选择。一个固定面加一个加载面，指定位移和面压力互相替换。当前支持一个长方体或一个带单个 Z 向圆孔的板。圆孔用外切多边形离散，弦高控制孔边顶点向外偏离圆的最大距离。网格上限为 50 万个单元，极端种子、间隙或弦高组合可能被拒绝。显示的应力为节点外推平均值，跨求解器对照使用积分点。
+
+`Ctrl+Alt+S` 保存版本 1 的 `.caeproj`，`Ctrl+Alt+Shift+S` 另存为。保存几何、区域、截面材料、实例、步、载荷、网格参数、后端及最近作业日志。重开已划网的工程时重建网格，提交后再生成结果。材料和载荷修改保留网格，修改几何或种子后需重新划网。`Ctrl+S` 单独保存 `.cspart`。原生提交直接使用内存 FEModel。
+
+## 无界面求解和数值复验
+
+`cae-solve input.inp output.results [eigen|native|pardiso] [reduction|penalty]` 默认使用 Eigen Cholesky 和约化法。读取、求解或写入失败时返回非零值，并在标准错误输出阶段和原因。把结果保存在输入文件旁并使用相同主文件名，可在桌面导入后查看。
+
+```powershell
+cmake --build build --config Release --target ALL_BUILD WorkbenchSmoke -- /m:1 /nr:false
+ctest --test-dir build -C Release --output-on-failure
+New-Item -ItemType Directory -Force build/phase/cli
+Copy-Item abaqus/job1-static/job1.inp build/phase/cli
+.\build\Release\cae-solve.exe build/phase/cli/job1.inp build/phase/cli/job1.results native reduction
+
+# 以下工程只需要 C++17 编译器和 CMake
+cmake -S solver/math -B build/phase/math -G "Visual Studio 17 2022" -A x64 -T host=x64
+cmake --build build/phase/math --config Release
+ctest --test-dir build/phase/math -C Release -V
+```
+
+压力 INP 子集使用 `*Surface, type=ELEMENT, name=...` 下的显式单元号和 S 面号，以及单个线弹性静力步内 `*Dsload` 下的 `面名, P, 数值`。重复或无效面会报错。暂不支持 `*DLOAD`、压力幅值、耦合压力和压力跨步继承。可直接使用 [B 粗网格 INP](examples/plateB1.inp)。
+
+运行 CTest 后，`StaticSmoke` 和 `PlateLoadSmoke` 分别在 `build/test` 下生成 `blockA1`、`blockA2` 和 `plateB1` 到 `plateB3`。每个目录包含同名 INP 和按 ID 输出的 `native.csv`。具备 Abaqus/Standard 2024 许可的机器可在全新目录运行以下对照。结果的 U、RF 按节点，S 按单元和积分点比较，分量按照 ODB 字段标签排列。
+
+```powershell
+$root = (Get-Location).Path
+$check = New-Item -ItemType Directory -Path ("build/phase/abaqus-" + [guid]::NewGuid())
+Push-Location $check.FullName
+try {
+    foreach ($n in 'blockA1','blockA2','plateB1','plateB2','plateB3') {
+        Copy-Item "$root/build/test/$n/$n.inp" .
+        abaqus job=$n cpus=1 interactive
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path "$n.odb")) { throw "Abaqus failed for $n" }
+    }
+    abaqus python "$root/test/compare_plate_odb.py" "$root/build/test" blockA1 blockA2 plateB1 plateB2 plateB3
+    if ($LASTEXITCODE -ne 0) { throw "ODB comparison failed" }
+} finally { Pop-Location }
+```
+
+[数值验收记录](examples/VALIDATION.md) 给出了模型范围、单位、网格、残差和对照容差。
+
+## 桌面交互回归
 
 桌面交互测试需要 OpenGL。可在构建后执行以下命令，在隐藏窗口中测试建模、几何选面、保存重开、模块切换、INP 导入、静力求解和多视口云图。求解使用临时目录中的输入副本。
 
 ```powershell
 cmake --build build --config Release --target WorkbenchSmoke
-New-Item -ItemType Directory -Path build/part-check -Force
-.\build\Release\WorkbenchSmoke.exe build/part-check abaqus/job1-static examples/plate-with-hole.cspart
+New-Item -ItemType Directory -Path build/phase/part-check -Force
+.\build\Release\WorkbenchSmoke.exe build/phase/part-check abaqus/job1-static examples/plate-with-hole.cspart
 ```
 
 ## 使用 VS Code 和 CMake Tools
@@ -83,7 +142,7 @@ U
 
 ## 多视口对比
 
-在网格与分析或可视化模块中，点击**视口 → 新增视图**，复制当前画面并选中新视口。两个视口左右并排，三个视口上排两个、下排一个居中，四个视口按两行两列排列。点击画面或视口标题切换选中状态，青绿色边框标出当前视口。点击视口右上角的 × 关闭该视口。
+在网格、作业、INP 或可视化模块中，点击**视口 → 新增视图**，复制当前画面并选中新视口。两个视口左右并排，三个视口上排两个、下排一个居中，四个视口按两行两列排列。点击画面或视口标题切换选中状态，青绿色边框标出当前视口。点击视口右上角的 × 关闭该视口。
 
 - 按 `Ctrl+R` 设置当前视口的云图分量和色标。保持面板打开，点击另一视口即可切换设置对象。例如，左侧查看位移 U2，右侧查看应力 S33。
 - 点击新增视图旁的**视角联动**链条图标，其他视口立即对齐当前视口。在任一视口旋转、平移、缩放或按 `Ctrl+0` 适应窗口，其余视口同步跟随。再次点击即可独立调整视角。
@@ -116,6 +175,12 @@ PARDISO 使用 oneMKL LP64 和 Intel OpenMP。默认优先使用 EXE 旁的 `mkl
 cmake --build build --config Release --target DisplacementResultSmoke
 .\build\test\Release\DisplacementResultSmoke.exe --benchmark abaqus/beam/beam.inp abaqus/beam/beam.results
 ```
+
+## 验证解压包
+
+构建 WorkbenchSmoke 后，在仓库根目录执行 `.\test\VerifyRelease.ps1 -Archive <ZIP路径>`。脚本为每次验证创建单独目录，清除子进程中的 Qt 和 Intel 环境变量，PATH 仅保留 Windows 系统路径。先运行解压包中的 CAEStudio 工程自检、命令行静力分析和适用的 PARDISO 自检，再将外部 WorkbenchSmoke 驱动复制进测试目录验证建模、复算和云图。该驱动不随 ZIP 分发。
+
+在解压根目录也可以运行 `(Start-Process .\CAEStudio.exe -ArgumentList '--check-project examples\B.caeproj' -WindowStyle Hidden -Wait -PassThru).ExitCode`。返回 0 表示资源、工程、求解后端、自由度残差和 U、RF、S 云图检查成功。10–14 分别表示工程或资源、提交、作业、后端或残差、结果显示失败。
 
 ## 运行发布版
 

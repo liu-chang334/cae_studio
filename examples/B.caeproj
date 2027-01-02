@@ -1,0 +1,34 @@
+{
+    "E": 210000,
+    "MPa": 1,
+    "backend": "Native CSR PCG",
+    "base": "block",
+    "chord": 0.2,
+    "dimensions": [
+        100,
+        50,
+        30
+    ],
+    "direction": 1,
+    "displacement": 0.1,
+    "fixed": "XMin",
+    "format": "CAEStudio",
+    "holes": [
+        [
+            50,
+            25,
+            10
+        ]
+    ],
+    "identityInstance": true,
+    "lastReport": "原生静力作业完成 · U / RF / E / S · Native CSR PCG iterations=102 converged ||Ku-F||_free=2.29852e-09 relative=9.14314e-12",
+    "loaded": "XMax",
+    "meshed": true,
+    "name": "Part-1",
+    "nu": 0.3,
+    "pressure": true,
+    "seed": 8,
+    "solidSection": true,
+    "staticStep": true,
+    "version": 1
+}

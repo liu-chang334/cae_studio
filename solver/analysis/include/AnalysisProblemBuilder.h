@@ -27,8 +27,8 @@ using AnalysisProblem = std::variant<RawLinearSystem, NonlinearStaticProblem, Ex
  */
 class AnalysisProblemBuilder {
 public:
-    explicit AnalysisProblemBuilder(const FEModel &model, linalg::MatrixStorage storage = linalg::MatrixStorage::Sparse);
-    AnalysisProblemBuilder(const FEModel &&, linalg::MatrixStorage = linalg::MatrixStorage::Sparse) = delete;
+    explicit AnalysisProblemBuilder(const FEModel &model, linalg::MatrixStorage storage = linalg::MatrixStorage::Sparse, bool native = false);
+    AnalysisProblemBuilder(const FEModel &&, linalg::MatrixStorage = linalg::MatrixStorage::Sparse, bool native = false) = delete;
 
     /// @brief 按步参数和材料选择问题。返回值由构建器持有，仅在下次构建或修改单元前有效。
     const AnalysisProblem &build(const AnalysisStep &step) &;
@@ -116,6 +116,7 @@ private:
 
     const FEModel &model_;
     linalg::MatrixStorage storage_;
+    bool native_;
     bool hasPlasticity_;
     std::optional<AnalysisProblem> problem_;
     RawLinearSystem::SparseCoefficients sparseStiffness_;

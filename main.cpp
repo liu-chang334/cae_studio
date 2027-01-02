@@ -35,7 +35,12 @@ int main(int argc, char *argv[]) {
     QApplication app(argc, argv);
     MainWindow mainWindow;
 
+    const auto args = app.arguments();
+    if (args.size() == 3 && args[1] == "--check-project")
+        return mainWindow.checkProject(args[2]);
     mainWindow.showMaximized();
+    if (args.size() == 2 && args[1].endsWith(".caeproj", Qt::CaseInsensitive))
+        mainWindow.loadProject(args[1]);
 
     return app.exec();
 }

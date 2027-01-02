@@ -171,9 +171,11 @@ PartModule::PartModule(QWidget *parent) : QWidget(parent) {
     overlay->addWidget(metrics_);
     connect(view_, &PartViewport::faceSelected, this, [this](int index) {
         updateTitle();
+        selectedRegion_ = -1;
         if (current_ < 0 || index < 0)
             return;
         const auto &face = parts_.at(current_).solid->faces.at(index);
+        selectedRegion_ = face.region;
         const auto info = tr("面 %1    面积 %2").arg(index + 1).arg(number(face.area));
         metrics_->setText(info);
         emit message(info);
@@ -298,6 +300,7 @@ void PartModule::activateTreeItem(QTreeWidgetItem *item, bool edit) {
     const int feature = item->data(0, Qt::UserRole + 1).toInt();
     if (index != current_)
         view_->showSolid(parts_.at(index).solid.get());
+    selectedRegion_ = -1;
     current_ = index;
     feature_ = feature;
     selector_->setCurrentIndex(index);
@@ -334,6 +337,7 @@ void PartModule::updateTitle() {
 }
 
 void PartModule::display(int index, int feature) {
+    selectedRegion_ = -1;
     current_ = index;
     feature_ = feature;
     selector_->clear();
@@ -516,6 +520,7 @@ void PartModule::showProperties() {
 }
 
 bool PartModule::confirmClose() {
+    if (confirmProject && !confirmProject()) return false;
     if (history_.isClean())
         return true;
     auto button = QMessageBox::question(this, tr("保存修改"), tr("部件文件有未保存的修改，是否保存？"),
@@ -611,9 +616,14 @@ void PartModule::open() {
 }
 
 void PartModule::reset(Parts parts, const QString &path) {
+    emit documentReplaced();
     path_ = path;
     parts_ = std::move(parts);
     history_.clear();
     display(parts_.isEmpty() ? -1 : 0);
     emit message(path_.isEmpty() ? tr("已新建部件文件") : tr("已打开部件文件 %1").arg(path_));
+}
+
+void PartModule::restoreProject(QString name, cad::Parameters p, std::shared_ptr<const cad::Solid> solid) {
+    reset({Part{std::move(name), std::move(p), std::move(solid)}}, {});
 }

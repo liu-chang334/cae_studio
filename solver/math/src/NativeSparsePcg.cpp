@@ -7,44 +7,29 @@
 #include <stdexcept>
 
 namespace linalg {
-namespace {
-double dot(const VectorX &a, const VectorX &b) {
-    return std::inner_product(a.begin(), a.end(), b.begin(), 0.0);
-}
-}  // namespace
-
-void NativeSparsePcg::factorize(const SparseMatrixX &matrix) {
-    if (matrix.rows() != matrix.cols())
-        throw std::invalid_argument("Native PCG requires a square matrix");
-    const auto n = static_cast<std::size_t>(matrix.rows());
+void NativeSparsePcg::factorize(const Csr &matrix) {
+    auto n = matrix.size();
     scaling_.resize(n);
-    rowOffsets_.assign(n + 1, 0);
-    for (Eigen::Index col = 0; col < matrix.cols(); ++col) {
-        const double diagonal = matrix.coeff(col, col);
-        if (!std::isfinite(diagonal) || diagonal <= 0.0)
+    rowOffsets_.assign(1, 0);
+    values_.clear();
+    columns_.clear();
+    for (std::size_t i = 0; i < n; ++i) {
+        double d = matrix.get(i, i);
+        if (!(d > 0 && std::isfinite(d)))
             throw std::domain_error("Native PCG requires a finite positive diagonal");
-        scaling_[col] = 1.0 / std::sqrt(diagonal);
-        for (SparseMatrixX::InnerIterator entry(matrix, col); entry; ++entry)
-            if (entry.row() > col)
-                ++rowOffsets_[entry.row() + 1];
+        scaling_[i] = 1 / std::sqrt(d);
     }
-    std::partial_sum(rowOffsets_.begin(), rowOffsets_.end(), rowOffsets_.begin());
-    columns_.resize(rowOffsets_.back());
-    values_.resize(columns_.size());
-    auto positions = rowOffsets_;
-    for (Eigen::Index col = 0; col < matrix.cols(); ++col) {
-        for (SparseMatrixX::InnerIterator entry(matrix, col); entry; ++entry) {
-            const auto row = entry.row();
-            if (row <= col)
-                continue;
-            const auto offset = positions[row]++;
-            columns_[offset] = static_cast<SparseMatrixX::StorageIndex>(col);
-            values_[offset] = (entry.value() * scaling_[col]) * scaling_[row];
-            if (!std::isfinite(values_[offset]))
-                throw std::domain_error("Native PCG matrix contains a non-finite coefficient");
-        }
+    for (std::size_t i = 0; i < n; ++i) {
+        matrix.row(i, [&](auto j, double a) {
+            if (std::abs((a - matrix.get(j, i)) * scaling_[i] * scaling_[j]) > 1e-10)
+                throw std::domain_error("Native PCG requires symmetric stiffness");
+            if (j < i) {
+                columns_.push_back(j);
+                values_.push_back(a * scaling_[j] * scaling_[i]);
+            }
+        });
+        rowOffsets_.push_back(values_.size());
     }
-
     // 对缩放后的矩阵建立零填充 LDL^T。移位只作用于预条件器。
     lower_.resize(values_.size());
     diagonal_.resize(n);
@@ -106,7 +91,9 @@ void NativeSparsePcg::applyPreconditioner(const VectorX &residual, VectorX &resu
             result[columns_[entry]] -= lower_[entry] * result[row];
 }
 
-VectorX NativeSparsePcg::solve(const VectorX &rhs) const {
+VectorX NativeSparsePcg::solve(const VectorX &rhs, PcgStats *stats) const {
+    if (stats)
+        *stats = {};
     const auto n = scaling_.size();
     if (rhs.size() != n)
         throw std::invalid_argument("Native PCG system dimensions do not match");
@@ -132,7 +119,7 @@ VectorX NativeSparsePcg::solve(const VectorX &rhs) const {
         multiplyScaled(direction, product);
         const double curvature = dot(direction, product);
         if (!std::isfinite(rho) || rho <= 0.0 || !std::isfinite(curvature) || curvature <= 0.0)
-            throw std::domain_error("Native PCG requires positive definite curvature and preconditioning");
+            throw std::domain_error("Native PCG non-positive curvature/preconditioner at iteration " + std::to_string(iteration + 1));
         const double alpha = rho / curvature;
         for (std::size_t i = 0; i < n; ++i) {
             solution[i] += alpha * direction[i];
@@ -150,6 +137,8 @@ VectorX NativeSparsePcg::solve(const VectorX &rhs) const {
                     if (!std::isfinite(solution[i]))
                         throw std::domain_error("Native PCG solution is not finite");
                 }
+                if (stats)
+                    *stats = {iteration + 1, "converged"};
                 return solution;
             }
             restart = true;
@@ -162,8 +151,8 @@ VectorX NativeSparsePcg::solve(const VectorX &rhs) const {
         rho = nextRho;
     }
     std::ostringstream error;
-    error << "Native PCG did not converge after " << maxIterations
-          << " iterations (relative residual " << std::sqrt(dot(residual, residual) / rhsNormSquared) << ')';
+    error << "Native PCG did not converge after " << maxIterations << " iterations (relative residual "
+          << std::sqrt(dot(residual, residual) / rhsNormSquared) << ')';
     throw std::runtime_error(error.str());
 }
 

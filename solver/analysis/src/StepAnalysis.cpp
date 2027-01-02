@@ -116,6 +116,7 @@ private:
     void solveProblem(const RawLinearSystem &system, const AnalysisStep &step, StepResult &result) {
         const auto &solution =
             linearSolver_.solve(system, LinearStaticAlgorithm::Cholesky, constraintMethod_, result.fields, sparseMethod_);
+        result.report = solution.report;
         if (!result.fields.any())
             return;
 
@@ -181,6 +182,8 @@ linalg::SparseSolverMethod preferredDirectSolver(const FEModel &model) {
 std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintMethod constraintMethod, linalg::MatrixStorage storage,
                                    linalg::SparseSolverMethod sparseMethod, const StepTiming &timing) {
     const auto steps = executableSteps(model);
+    if (sparseMethod == linalg::SparseSolverMethod::NativePcg && storage != linalg::MatrixStorage::Sparse)
+        throw std::invalid_argument("Native PCG requires sparse storage");
     std::optional<AnalysisProblemBuilder> builder;
     StepSolver solver(model, constraintMethod, storage, sparseMethod);
     std::vector<StepResult> results;
@@ -189,7 +192,9 @@ std::vector<StepResult> solveSteps(const FEModel &model, LinearStaticConstraintM
         try {
             const auto start = std::chrono::steady_clock::now();
             if (!builder)
-                builder.emplace(model, storage);
+                builder.emplace(model, storage, steps.size() == 1 && step->type() == AnalysisType::Static &&
+                                sparseMethod == linalg::SparseSolverMethod::NativePcg &&
+                                constraintMethod == LinearStaticConstraintMethod::Reduction);
             results.push_back(solver.solve(*step, builder->build(*step)));
             if (timing)
                 timing(step->name, std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count());

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "BoundaryData.h"
+#include "ElementFace.h"
 #include "LoadData.h"
 #include "MaterialDatabase.h"
 #include "MeshData.h"
@@ -50,6 +51,8 @@ using StepParameters = std::variant<StaticStep, ExplicitDynamicsStep, FrequencyS
 /**
  * @brief 一个有限元分析步的完整定义
  */
+struct UniformPressure { std::string surface; double value; };
+
 struct AnalysisStep {
     /// @brief 分析步名称
     std::string name;
@@ -63,6 +66,7 @@ struct AnalysisStep {
     std::vector<NodalBoundary> boundaries;
     /// @brief 输出控制
     OutputRequest output;
+    std::vector<UniformPressure> pressures;
 
     AnalysisType type() const {
         return std::visit([](const auto &params) { return params.type; }, parameters);
@@ -102,6 +106,7 @@ struct FEModel {
     std::vector<AnalysisStep> steps;
     /// @brief 运动耦合约束集合
     std::vector<KinematicCoupling> kinematicCouplings;
+    std::map<std::string, Surface> surfaces;
 
     /// @brief 获取主要分析步, 优先选择第一个非模态分析步
     const AnalysisStep *primaryStep() const {

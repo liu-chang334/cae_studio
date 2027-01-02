@@ -1,4 +1,5 @@
 #include "AbaqusInpReader.h"
+#include "Pressure.h"
 
 #include <algorithm>
 #include <cmath>
@@ -27,6 +28,8 @@ enum Section {
     NodeOutput,
     ElementOutput,
     NodeSurface,
+    ElementSurface,
+    SurfacePressure,
     Kinematic,
 };
 
@@ -219,6 +222,8 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
     std::vector<BoundaryRow> boundaryRows;
     std::unordered_map<std::string, std::vector<NodeTarget>> nodeSurfaces;
     std::string currentSurface;
+    std::size_t pressureLine = 0, emptyPressure = 0;
+    std::map<std::pair<MeshId,int>, std::size_t> faceLines;
     std::vector<CouplingDefinition> couplingDefinitions;
     std::optional<CouplingDefinition> pendingCoupling;
     std::unordered_map<std::string, std::string> nodeSetNames;
@@ -256,6 +261,10 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
             if (unsupportedExplicitFeature.empty() && (keyword == "*PLASTIC" || keyword == "*DLOAD" || keyword == "*DSLOAD" ||
                                                        keyword == "*INITIAL CONDITIONS" || keyword == "*BULK VISCOSITY"))
                 unsupportedExplicitFeature = lineMessage(lineNumber, "显式动力分析暂不支持 " + keyword);
+            if (emptyPressure) {
+                result.error = lineMessage(emptyPressure, "*DSLOAD 缺少压力数据");
+                return result;
+            }
             section = Section::None;
             currentNodeSetName.clear();
             currentElementSet.clear();
@@ -382,6 +391,13 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                     return result;
                 }
                 section = Section::NodeSurface;
+            } else if (keyword == "*SURFACE" && toUpperAscii(keywordValue(fields, "TYPE")) == "ELEMENT") {
+                currentSurface = toUpperAscii(keywordValue(fields, "NAME"));
+                if (fields.size()!=3 || currentSurface.empty() || !model.surfaces.try_emplace(currentSurface).second) {
+                    result.error = lineMessage(lineNumber,"单元面需要唯一 NAME 和 TYPE=ELEMENT");
+                    return result;
+                }
+                section=Section::ElementSurface;
             } else if (keyword == "*COUPLING") {
                 const auto name = keywordValue(fields, "CONSTRAINT NAME");
                 const auto reference = keywordValue(fields, "REF NODE");
@@ -406,7 +422,14 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 }
                 section = Section::Load;
             } else if (keyword == "*DLOAD" || keyword == "*DSLOAD") {
-                result.warnings.push_back(lineMessage(lineNumber, "暂不支持分布荷载 " + keyword + "，已跳过该段"));
+                if (keyword!="*DSLOAD" || fields.size()!=1 || stepState!=StepState::InStep ||
+                    model.steps.back().type()!=AnalysisType::Static || model.steps.size()!=1 ||
+                    toUpperAscii(keywordValue(splitComma(result.stepInfo.back().stepCard),"NLGEOM"))=="YES") {
+                    result.error = lineMessage(lineNumber,"仅支持单个小变形静力步中的 *DSLOAD 均布压力");
+                    return result;
+                }
+                section=Section::SurfacePressure;
+                pressureLine=emptyPressure=lineNumber;
             } else if (keyword == "*CLOAD") {
                 currentLoadAmplitude = toUpperAscii(keywordValue(fields, "AMPLITUDE"));
                 const auto op = keywordValue(fields, "OP");
@@ -575,6 +598,23 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 }
                 nodeIds.push_back(nodeId);
             }
+        } else if (section == Section::ElementSurface) {
+            MeshId id{};
+            if(parts.size()!=2 || !parseId(parts[0],id) || parts[1].size()!=2 || toUpperAscii(parts[1])[0]!='S' ||
+               parts[1][1]<'1' || parts[1][1]>'6'){
+                result.error=lineMessage(lineNumber,"单元面需要单元编号和 S1–S6");return result;
+            }
+            int face=parts[1][1]-'0';
+            model.surfaces.at(currentSurface).push_back({id,face});
+            faceLines[{id,face}]=lineNumber;
+        } else if (section == Section::SurfacePressure) {
+            double value{};
+            auto name=toUpperAscii(parts[0]);
+            if(parts.size()!=3 || toUpperAscii(parts[1])!="P" || !parseDouble(parts[2],value) ||
+               !model.surfaces.count(name) || model.surfaces.at(name).empty()){
+                result.error=lineMessage(lineNumber,"*DSLOAD 需要非空单元面名称, P, 压力值");return result;
+            }
+            model.steps.back().pressures.push_back({name,value});emptyPressure=0;
         } else if (section == Section::NodeSurface) {
             double area{};
             if (parts.size() > 2 || parts[0].empty() ||
@@ -892,7 +932,7 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
         const auto &previous = general ? *general : initialConditions;
         auto &info = result.stepInfo[i];
         info.baseStep = previous.name;
-        info.localLoads = step.loads.size();
+        info.localLoads = step.loads.size() + step.pressures.size();
         info.localBoundaries = step.boundaries.size();
         info.replaceLoads = keywords.replaceLoads.value_or(false);
         info.replaceBoundaries = keywords.replaceBoundaries.value_or(false);
@@ -961,6 +1001,18 @@ AbaqusReadResult AbaqusInpReader::read(const std::filesystem::path &path, Abaqus
                 return result;
             }
         }
+    }
+    if (pressureLine) {
+        std::unordered_map<MeshId,ElementFormulation> formulations;
+        for (const auto &e : model.mesh.elements) formulations[e.id]=e.formulation;
+        for (const auto &[key, line] : faceLines) {
+            auto [id,face]=key;
+            if (!formulations.count(id) || (formulations.at(id)==ElementFormulation::C3D4 && face>4)) {
+                result.error=lineMessage(line,"无效单元或局部面号");return result;
+            }
+        }
+        try { pressureForces(model,model.steps.front()); }
+        catch(const std::exception &e){result.error=lineMessage(pressureLine,e.what());}
     }
     return result;
 }
