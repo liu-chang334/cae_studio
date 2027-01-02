@@ -1,3 +1,11 @@
+add_executable(GeometrySmoke GeometrySmoke.cpp)
+target_link_libraries(GeometrySmoke PRIVATE CAEGeometry)
+set_target_properties(GeometrySmoke PROPERTIES AUTOMOC OFF)
+add_test(NAME GeometrySmoke COMMAND GeometrySmoke)
+if(WIN32)
+    set_tests_properties(GeometrySmoke PROPERTIES ENVIRONMENT "PATH=${CAE_OCCT_BIN}")
+endif()
+
 add_executable(C3D8Smoke
     C3D8Smoke.cpp
     ../solver/elements/src/C3D8Element.cpp

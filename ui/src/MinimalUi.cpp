@@ -1,15 +1,12 @@
 #include "MinimalUi.h"
 
 #include <QAction>
-#include <QGraphicsDropShadowEffect>
-#include <QLinearGradient>
+#include <QGridLayout>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
-#include <QPlainTextEdit>
 #include <QSvgRenderer>
 #include <QToolButton>
-#include <QVBoxLayout>
 
 #include <algorithm>
 
@@ -17,7 +14,7 @@ QIcon loadUiIcon(const QString &resourcePath) {
     // 显式渲染 SVG，多尺寸图标不依赖外部 SVG 图标引擎插件。
     QSvgRenderer renderer(resourcePath);
     QIcon icon;
-    for (const int edge : {20, 40, 60}) {
+    for (const int edge : {20, 40, 60, 96}) {
         QPixmap pixmap(edge, edge);
         pixmap.fill(Qt::transparent);
         QPainter painter(&pixmap);
@@ -26,6 +23,32 @@ QIcon loadUiIcon(const QString &resourcePath) {
         icon.addPixmap(pixmap);
     }
     return icon;
+}
+
+QWidget *makeModuleToolbox(const QList<ToolGroup> &groups) {
+    auto *tools = new QWidget;
+    tools->setObjectName("Tools");
+    auto *grid = new QGridLayout(tools);
+    grid->setContentsMargins(4, 7, 4, 6);
+    grid->setSpacing(3);
+    int row = 0;
+    for (const auto &group : groups) {
+        auto *label = new QLabel(group.label);
+        label->setAlignment(Qt::AlignCenter);
+        grid->addWidget(label, row++, 0, 1, 2);
+        int i = 0;
+        for (auto *action : group.actions) {
+            auto *button = new QToolButton;
+            button->setIconSize(QSize(24, 24));
+            button->setFixedSize(32, 32);
+            button->setDefaultAction(action);
+            grid->addWidget(button, row + i / 2, i % 2);
+            ++i;
+        }
+        row += (i + 1) / 2;
+    }
+    grid->setRowStretch(row, 1);
+    return tools;
 }
 
 // 保留输入精度，在窄面板中省略小数末尾的零。
@@ -83,122 +106,6 @@ void SoftCheckBox::paintEvent(QPaintEvent *) {
     }
     painter.setPen(QColor(enabled ? "#647e88" : "#9bafb6"));
     painter.drawText(QRect(26, 0, width() - 26, height()), Qt::AlignLeft | Qt::AlignVCenter, text());
-}
-
-FloatingToolPalette::FloatingToolPalette(const QString &name, QWidget *parent) : QWidget(parent) {
-    setAttribute(Qt::WA_TranslucentBackground);
-    setAccessibleName(name);
-    setToolTip(name + QStringLiteral(" · 拖动顶部圆点移动"));
-    setFixedSize(34, 24);
-    setCursor(Qt::OpenHandCursor);
-
-    auto *shadow = new QGraphicsDropShadowEffect(this);
-    shadow->setBlurRadius(18);
-    shadow->setOffset(0, 4);
-    shadow->setColor(QColor(45, 73, 83, 28));
-    setGraphicsEffect(shadow);
-
-    layout_ = new QVBoxLayout(this);
-    layout_->setContentsMargins(3, 18, 3, 6);
-    layout_->setSpacing(3);
-}
-
-void FloatingToolPalette::addActionButton(QAction *action) {
-    auto *button = new QToolButton(this);
-    button->setDefaultAction(action);
-    button->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    button->setIconSize(QSize(20, 20));
-    button->setFixedSize(28, 28);
-    button->setCursor(Qt::PointingHandCursor);
-    button->setAccessibleName(action->text());
-    button->setStyleSheet(QStringLiteral(
-        "QToolButton { border: none; border-radius: 9px; background: transparent; }"
-        "QToolButton:hover { background: rgba(219, 235, 236, 170); }"
-        "QToolButton:checked { background: rgba(196, 224, 226, 205); }"
-        "QToolButton:pressed { background: rgba(178, 209, 214, 210); }"
-        "QToolButton:disabled { background: transparent; }"
-        "QToolButton:focus { border: 1px solid rgba(78, 135, 143, 120); }"));
-    layout_->addWidget(button);
-    const int count = layout_->count();
-    setFixedHeight(18 + 6 + count * 28 + (count - 1) * 3);
-}
-
-void FloatingToolPalette::keepInBounds() {
-    if (!parentWidget())
-        return;
-    // 为底部日志保留空间，窗口缩小时将工具条收回可见范围。
-    const int maxX = std::max(12, parentWidget()->width() - width() - 12);
-    const int maxY = std::max(12, parentWidget()->height() - height() - 156);
-    move(std::clamp(x(), 12, maxX), std::clamp(y(), 12, maxY));
-}
-
-void FloatingToolPalette::paintEvent(QPaintEvent *) {
-    QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    QLinearGradient wash(0, 0, width(), height());
-    wash.setColorAt(0.0, QColor(255, 255, 255, 244));
-    wash.setColorAt(1.0, QColor(233, 243, 244, 218));
-    painter.setBrush(wash);
-    painter.setPen(QPen(QColor(213, 227, 230, 165), 1));
-    painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 11, 11);
-    painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor(133, 157, 165, 145));
-    for (int row = 0; row < 2; ++row)
-        for (int column = 0; column < 3; ++column)
-            painter.drawEllipse(QPointF(width() * 0.5 - 5 + column * 5, 6.5 + row * 4), 1.0, 1.0);
-}
-
-void FloatingToolPalette::mousePressEvent(QMouseEvent *event) {
-    if (event->button() == Qt::LeftButton && event->position().y() < 18) {
-        dragging_ = true;
-        dragOffset_ = event->position().toPoint();
-        setCursor(Qt::ClosedHandCursor);
-        raise();
-        event->accept();
-        return;
-    }
-    // 工具条空白处也拦截点击，避免穿透到网格拾取。
-    event->accept();
-}
-
-void FloatingToolPalette::mouseMoveEvent(QMouseEvent *event) {
-    if (dragging_) {
-        move(parentWidget()->mapFromGlobal(event->globalPosition().toPoint() - dragOffset_));
-        keepInBounds();
-        event->accept();
-        return;
-    }
-    QWidget::mouseMoveEvent(event);
-}
-
-void FloatingToolPalette::mouseReleaseEvent(QMouseEvent *event) {
-    if (dragging_ && event->button() == Qt::LeftButton) {
-        dragging_ = false;
-        setCursor(Qt::OpenHandCursor);
-        event->accept();
-        return;
-    }
-    event->accept();
-}
-
-SoftLogPanel::SoftLogPanel(QPlainTextEdit *log, QWidget *parent) : QWidget(parent) {
-    setAttribute(Qt::WA_TranslucentBackground);
-    auto *layout = new QVBoxLayout(this);
-    layout->setContentsMargins(28, 30, 28, 14);
-    auto *caption = new QLabel(QStringLiteral("日志"), this);
-    caption->setStyleSheet(QStringLiteral("color: #8a9da4; font-size: 10px; background: transparent;"));
-    layout->addWidget(caption);
-    layout->addWidget(log, 1);
-}
-
-void SoftLogPanel::paintEvent(QPaintEvent *) {
-    QPainter painter(this);
-    QLinearGradient fade(0, 0, 0, height());
-    fade.setColorAt(0.0, QColor(246, 250, 251, 0));
-    fade.setColorAt(0.24, QColor(246, 250, 251, 130));
-    fade.setColorAt(0.65, QColor(240, 247, 248, 230));
-    fade.setColorAt(1.0, QColor(235, 244, 246, 247));
-    painter.fillRect(rect(), fade);
 }
 
 PopupTitleBar::PopupTitleBar(const QString &title, QWidget *parent) : QLabel(title, parent) {

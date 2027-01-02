@@ -54,21 +54,24 @@ target_link_libraries(CAEMath PUBLIC VTK::eigen)
 # 数学库关闭该目标的AUTOMOC
 set_target_properties(CAEMath PROPERTIES AUTOMOC OFF)
 
+add_subdirectory(geometry)
 # 添加cmake子目录
 add_subdirectory(test)
 
-# 添加可执行文件(主程序)
-add_executable(CAEStudio WIN32
-  main.cpp
-
+# 主程序与桌面交互回归测试共用同一份窗口实现和图标资源。
+add_library(CAEWorkbench STATIC
   ui/src/MainWindow.cpp
   ui/src/MainWindowViews.cpp
+  ui/src/MainWindowLayout.cpp
+  ui/src/PartModule.cpp
+  ui/src/PartViewport.cpp
+  ui/include/PartModule.h
+  ui/include/PartViewport.h
   ui/src/StepManagerDialog.cpp
   ui/src/SectionDialog.cpp
   ui/src/SolveSettingsDialog.cpp
   ui/src/MinimalUi.cpp
   ui/src/MeshViewport.cpp
-  resources/icons.qrc
   
   visualization/src/vtkScene.cpp
   visualization/src/vtkBuilder.cpp
@@ -95,7 +98,7 @@ add_executable(CAEStudio WIN32
 )
 
 # 添加头文件搜索路径
-target_include_directories(CAEStudio PRIVATE
+target_include_directories(CAEWorkbench PUBLIC
   "${CMAKE_CURRENT_SOURCE_DIR}/ui/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/visualization/include"
   "${CMAKE_CURRENT_SOURCE_DIR}/io/include"
@@ -106,7 +109,7 @@ target_include_directories(CAEStudio PRIVATE
 )
 
 # 将含有 Q_OBJECT 的头文件加入目标，供 AUTOMOC 扫描
-target_sources(CAEStudio PRIVATE
+target_sources(CAEWorkbench PRIVATE
     ui/include/MainWindow.h
     ui/include/StepManagerDialog.h
     ui/include/SectionDialog.h
@@ -114,7 +117,8 @@ target_sources(CAEStudio PRIVATE
 )
 
 # 链接 Qt + VTK
-target_link_libraries(CAEStudio PRIVATE
+target_link_libraries(CAEWorkbench PUBLIC
+  CAEGeometry
   CAEMath # 链接公共矩阵运算库
   
   Qt6::Widgets
@@ -129,6 +133,14 @@ target_link_libraries(CAEStudio PRIVATE
   VTK::FiltersCore # 链接单元与边线提取模块
   VTK::FiltersGeneral
 )
+
+add_executable(CAEStudio WIN32 main.cpp resources/icons.qrc)
+target_link_libraries(CAEStudio PRIVATE CAEWorkbench)
+
+# 窗口测试需要支持 OpenGL 的桌面。在开发机构建此目标时才运行。
+add_executable(WorkbenchSmoke EXCLUDE_FROM_ALL test/WorkbenchSmoke.cpp resources/icons.qrc)
+target_link_libraries(WorkbenchSmoke PRIVATE CAEWorkbench)
+add_dependencies(WorkbenchSmoke CAEStudio)
 
 # 检查生成平台
 if (MSVC AND CMAKE_GENERATOR_PLATFORM)
@@ -159,8 +171,8 @@ if(WIN32)
         RUNTIME DESTINATION .
     )
     install(RUNTIME_DEPENDENCY_SET cae_dependencies
-        DIRECTORIES "$<TARGET_FILE_DIR:VTK::CommonCore>"
-        PRE_INCLUDE_REGEXES "^vtk"
+        DIRECTORIES "$<TARGET_FILE_DIR:VTK::CommonCore>" "${CAE_OCCT_BIN}"
+        PRE_INCLUDE_REGEXES "^vtk" "^[Tt][Kk].*\\.dll$"
         PRE_EXCLUDE_REGEXES ".*"
         RUNTIME DESTINATION bin
     )

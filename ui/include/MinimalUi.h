@@ -8,10 +8,13 @@
 #include <QWidget>
 
 class QAction;
-class QPlainTextEdit;
-class QVBoxLayout;
-
 QIcon loadUiIcon(const QString &resourcePath);
+
+struct ToolGroup {
+    QString label;
+    QList<QAction *> actions;
+};
+QWidget *makeModuleToolbox(const QList<ToolGroup> &groups);
 
 class CompactDoubleSpinBox : public QDoubleSpinBox {
 public:
@@ -31,33 +34,6 @@ public:
 protected:
     void paintEvent(QPaintEvent *event) override;
     bool hitButton(const QPoint &position) const override;
-};
-
-// 视口上的竖向工具胶囊，顶部圆点区域用于拖动。
-class FloatingToolPalette : public QWidget {
-public:
-    explicit FloatingToolPalette(const QString &name, QWidget *parent);
-    void addActionButton(QAction *action);
-    void keepInBounds();
-
-protected:
-    void paintEvent(QPaintEvent *event) override;
-    void mousePressEvent(QMouseEvent *event) override;
-    void mouseMoveEvent(QMouseEvent *event) override;
-    void mouseReleaseEvent(QMouseEvent *event) override;
-
-private:
-    QVBoxLayout *layout_ = nullptr;
-    QPoint dragOffset_;
-    bool dragging_ = false;
-};
-
-class SoftLogPanel : public QWidget {
-public:
-    explicit SoftLogPanel(QPlainTextEdit *log, QWidget *parent);
-
-protected:
-    void paintEvent(QPaintEvent *event) override;
 };
 
 class PopupTitleBar : public QLabel {

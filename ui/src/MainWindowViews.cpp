@@ -11,16 +11,13 @@
 #include <cmath>
 
 void MainWindow::setupCentral() {
-    auto *canvas = new QWidget(this);
-    canvas->setObjectName(QStringLiteral("Canvas"));
-    canvas->setStyleSheet(QStringLiteral("#Canvas { background: #f4f9fa; }"));
-    setCentralWidget(canvas);
-    canvas->installEventFilter(this);
-    logPanel_ = new SoftLogPanel(logWidget_, canvas);
+    setCentralWidget(new QWidget(this));
+    meshCanvas_ = new QWidget(centralWidget());
+    meshCanvas_->setObjectName("MeshCanvas");
+    meshCanvas_->installEventFilter(this);
 }
-
 void MainWindow::addView() {
-    auto *frame = new QFrame(centralWidget());
+    auto *frame = new QFrame(meshCanvas_);
     frame->setObjectName(QStringLiteral("ViewportFrame"));
     auto *caption = new QLabel(frame);
     caption->setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -110,7 +107,7 @@ void MainWindow::activateView(int index) {
         if (workspace_ != Workspace::Postprocess)
             view.caption->setText(name);
     }
-    layoutOverlays();
+    layoutViews();
     resultTitle_->setText(multiple ? tr("结果云图  ·  视图 %1").arg(views_[index].number) : tr("结果云图"));
     if (workspace_ == Workspace::Postprocess)
         restoreResultControls();
@@ -120,16 +117,15 @@ void MainWindow::layoutViews() {
     const int count = views_.size();
     if (count == 0)
         return;
-    const QRect bounds = centralWidget()->rect();
+    const QRect bounds = meshCanvas_->rect();
     if (count == 1) {
         views_.first().frame->setGeometry(bounds);
-        views_.first().mesh->layoutScene(bounds, false, double(logPanel_->height()) / std::max(1, bounds.height()));
+        views_.first().mesh->layoutScene(bounds, false);
         return;
     }
 
-    // 工具条和日志共用，避免遮住第一列的模型或底部视口。
-    constexpr int gap = 8;
-    const QRect area = bounds.adjusted(118, 62, -16, -logPanel_->height() - gap);
+    constexpr int gap = 4;
+    const QRect area = bounds;
     const int columns = int(std::ceil(std::sqrt(count)));
     const int rows = (count + columns - 1) / columns;
     const int width = std::max(1, (area.width() + gap) / columns - gap);

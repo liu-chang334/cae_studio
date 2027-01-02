@@ -5,6 +5,7 @@
 #include "MeshViewport.h"
 #include "MinimalUi.h"
 #include "PardisoSolver.h"
+#include "PartModule.h"
 #include "SectionDialog.h"
 #include "SolveSettingsDialog.h"
 #include "StepManagerDialog.h"
@@ -32,7 +33,6 @@
 #include <QInputDialog>
 #include <QLabel>
 #include <QMessageBox>
-#include <QPalette>
 #include <QPlainTextEdit>
 #include <QPromise>
 #include <QScreen>
@@ -68,12 +68,12 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent) {
     setupCentral();
     setupStepSelector();
     setupResultPopup();
-    setupToolPalettes();
+    setupActions();
     addView();
     updateActionStates();
-    setMinimumSize(680, 500);
-    resize(1180, 800);
-    appendLog(tr("Ctrl+O 选择工作目录 · Ctrl+0 适应视图 · Ctrl+I 分析步 · F5 求解设置 · Ctrl+R 云图"));
+    setMinimumSize(850, 560);
+    resize(1280, 820);
+    appendLog(tr("部件模块已就绪。Ctrl+P 创建实体，Ctrl+S 保存部件，Ctrl+O 打开 INP 工作目录。"));
 }
 
 void MainWindow::setupLogWidget() {
@@ -82,16 +82,7 @@ void MainWindow::setupLogWidget() {
     logWidget_->setMaximumBlockCount(1200);
     logWidget_->setFont(QFont(QStringLiteral("Consolas"), 9));
     logWidget_->setFrameStyle(QFrame::NoFrame);
-    QPalette palette = logWidget_->palette();
-    palette.setColor(QPalette::Base, Qt::transparent);
-    logWidget_->setPalette(palette);
-    logWidget_->viewport()->setAutoFillBackground(false);
-    logWidget_->setStyleSheet(
-        QStringLiteral("QPlainTextEdit { background: transparent; color: #657e88; border: none; selection-background-color: #d5e7e9; }"
-                       "QScrollBar:vertical { background: transparent; width: 5px; margin: 0; }"
-                       "QScrollBar::handle:vertical { background: rgba(130, 157, 166, 100); border-radius: 2px; min-height: 20px; }"
-                       "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
-                       "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: transparent; }"));
+    logWidget_->setStyleSheet("QPlainTextEdit { background: white; color:#2c4259; padding:4px; }");
 }
 
 void MainWindow::appendLog(const QString &message) {
@@ -103,16 +94,8 @@ void MainWindow::appendLog(const QString &message) {
 
 void MainWindow::setupStepSelector() {
     stepPanel_ = new QFrame(centralWidget());
-    stepPanel_->setObjectName(QStringLiteral("StepPanel"));
-    stepPanel_->setStyleSheet(
-        QStringLiteral("#StepPanel { background: #f5fafa; border: 1px solid #d8e6e9; border-radius: 11px; }"
-                       "QLabel { color: #5a737e; }"
-                       "QComboBox { color: #3b606c; border: 1px solid #d8e6e9; border-radius: 7px; background: white;"
-                       "padding: 4px 6px; }"
-                       "QComboBox:disabled { color: #8a9da4; background: #f5fafa; }"
-                       "QComboBox QAbstractItemView { color: #436775; background: #f7fbfb; selection-background-color: #dbecee; }"));
     auto *layout = new QHBoxLayout(stepPanel_);
-    layout->setContentsMargins(10, 5, 6, 5);
+    layout->setContentsMargins(0,0,0,0);
     auto *label = new QLabel(tr("分析步"), stepPanel_);
     modelStepCombo_ = new QComboBox(stepPanel_);
     modelStepCombo_->setAccessibleName(tr("当前分析步"));
@@ -121,8 +104,8 @@ void MainWindow::setupStepSelector() {
     label->setBuddy(modelStepCombo_);
     layout->addWidget(label);
     layout->addWidget(modelStepCombo_, 1);
-    stepPanel_->setFixedWidth(260);
-    stepPanel_->adjustSize();
+    modelStepCombo_->setFixedWidth(215);
+    layout->addStretch();
 
     connect(modelStepCombo_, &QComboBox::currentIndexChanged, this, [this] {
         if (workspace_ == Workspace::Postprocess) {
@@ -331,9 +314,9 @@ void MainWindow::setupResultPopup() {
     });
 }
 
-void MainWindow::setupToolPalettes() {
-    // 目录操作置于首个工具条顶部，快捷键继续保留。
-    openAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/folder-open.svg")), tr("打开工作目录"), this);
+void MainWindow::setupActions() {
+    openAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/folder-open.svg")), tr("打开 INP 工作目录…"), this);
+    openAction_->setObjectName("openInput");
     openAction_->setToolTip(tr("打开工作目录 · Ctrl+O"));
     openAction_->setShortcut(QKeySequence::Open);
     addAction(openAction_);
@@ -341,7 +324,11 @@ void MainWindow::setupToolPalettes() {
     auto *fitAction = new QAction(tr("适应窗口"), this);
     fitAction->setShortcut(QKeySequence(QStringLiteral("Ctrl+0")));
     addAction(fitAction);
-    connect(fitAction, &QAction::triggered, this, [this] { views_[activeView_].mesh->resetCamera(); });
+    fitAction->setIcon(loadUiIcon(":/icons/fit.svg"));
+    connect(fitAction, &QAction::triggered, this, [this] {
+        if (workspace_ == Workspace::Part) parts_->fit();
+        else views_[activeView_].mesh->resetCamera();
+    });
 
     pickElementAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/select-element.svg")), tr("选取单元"), this);
     pickNodeAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/select-node.svg")), tr("选取节点"), this);
@@ -430,10 +417,12 @@ void MainWindow::setupToolPalettes() {
         manager.exec();
     });
     solveAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/solve.svg")), tr("求解设置"), this);
+    solveAction_->setObjectName("solveInput");
     solveAction_->setShortcut(QKeySequence(QStringLiteral("F5")));
     addAction(solveAction_);
     connect(solveAction_, &QAction::triggered, this, &MainWindow::onSolve);
     viewResultsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/contour.svg")), tr("显示云图"), this);
+    viewResultsAction_->setObjectName("showResults");
     viewResultsAction_->setCheckable(true);
     viewResultsAction_->setShortcut(QKeySequence(QStringLiteral("Ctrl+R")));
     viewResultsAction_->setToolTip(tr("显示位移、应变或应力云图 · Ctrl+R"));
@@ -441,6 +430,7 @@ void MainWindow::setupToolPalettes() {
     connect(viewResultsAction_, &QAction::triggered, this, &MainWindow::showResultOptions);
 
     auto *addViewAction = new QAction(loadUiIcon(QStringLiteral(":/icons/add-view.svg")), tr("新增视图"), this);
+    addViewAction->setObjectName("addViewport");
     addViewAction->setToolTip(tr("新增视图 · 复制当前视图并自动排列"));
     connect(addViewAction, &QAction::triggered, this, &MainWindow::addView);
     linkViewsAction_ = new QAction(loadUiIcon(QStringLiteral(":/icons/link-views.svg")), tr("视角联动"), this);
@@ -448,27 +438,12 @@ void MainWindow::setupToolPalettes() {
     linkViewsAction_->setToolTip(tr("视角联动 · 同步旋转、平移和缩放，保留各视图的云图分量"));
     connect(linkViewsAction_, &QAction::toggled, this, &MainWindow::syncCameras);
 
-    selectionPalette_ = new FloatingToolPalette(tr("工作目录与前处理"), centralWidget());
-    selectionPalette_->addActionButton(openAction_);
-    selectionPalette_->addActionButton(pickElementAction_);
-    selectionPalette_->addActionButton(pickNodeAction_);
-    selectionPalette_->addActionButton(showLoadsAction_);
-    selectionPalette_->addActionButton(showBoundariesAction_);
-    selectionPalette_->addActionButton(sectionAction_);
-    selectionPalette_->addActionButton(edgeWaveAction_);
-    selectionPalette_->move(24, 72);
-    analysisPalette_ = new FloatingToolPalette(tr("视图、求解与后处理"), centralWidget());
-    analysisPalette_->addActionButton(addViewAction);
-    analysisPalette_->addActionButton(linkViewsAction_);
-    analysisPalette_->addActionButton(stepsAction_);
-    analysisPalette_->addActionButton(solveAction_);
-    analysisPalette_->addActionButton(viewResultsAction_);
-    analysisPalette_->move(70, 72);
+    setupWorkbench(fitAction, addViewAction);
 }
 
 bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
-    if (watched == centralWidget() && event->type() == QEvent::Resize)
-        layoutOverlays();
+    if (watched == meshCanvas_ && event->type() == QEvent::Resize)
+        layoutViews();
     if (event->type() == QEvent::MouseButtonPress || event->type() == QEvent::Wheel) {
         for (int i = 0; i < views_.size(); ++i) {
             if (i != activeView_ && (watched == views_[i].mesh || watched == views_[i].frame)) {
@@ -482,34 +457,6 @@ bool MainWindow::eventFilter(QObject *watched, QEvent *event) {
          ((watched == frameNumber_ || watched == deformationScale_) && event->type() == QEvent::FocusIn)))
         playFramesButton_->setChecked(false);
     return QMainWindow::eventFilter(watched, event);
-}
-
-void MainWindow::layoutOverlays() {
-    if (logPanel_) {
-        const int viewportHeight = centralWidget()->height();
-        const int height = views_.size() > 1 ? std::min(112, viewportHeight / 5) : std::min(156, viewportHeight / 3);
-        logPanel_->setGeometry(0, viewportHeight - height, centralWidget()->width(), height);
-        layoutViews();
-        logPanel_->raise();
-    }
-    // 等视口获得实际尺寸后再定位，避免构造期间把两个工具条挤在同一处。
-    if (centralWidget()->width() < 300 || centralWidget()->height() < 300)
-        return;
-    if (!palettesPlaced_ && selectionPalette_ && analysisPalette_) {
-        selectionPalette_->move(24, 72);
-        analysisPalette_->move(70, 72);
-        palettesPlaced_ = true;
-    }
-    for (auto *palette : {selectionPalette_, analysisPalette_}) {
-        if (palette) {
-            palette->keepInBounds();
-            palette->raise();
-        }
-    }
-    if (stepPanel_) {
-        stepPanel_->move(centralWidget()->width() - stepPanel_->width() - 18, 12);
-        stepPanel_->raise();
-    }
 }
 
 void MainWindow::refreshConditionSymbols() {
@@ -673,6 +620,12 @@ void MainWindow::showNodeInfo(MeshId nodeId) {
 
 bool MainWindow::switchWorkspace(Workspace workspace) {
     const bool changed = workspace_ != workspace;
+    if (workspace == Workspace::Part) {
+        if (solving_) return false;
+        sectionAction_->setChecked(false);
+    } else if (!modelGrid_) {
+        return false;
+    }
     if (workspace == Workspace::Postprocess) {
         if (meshOnlyPreview_ || solving_ || (changed && !loadSavedResults()))
             return false;
@@ -705,7 +658,7 @@ bool MainWindow::switchWorkspace(Workspace workspace) {
 }
 
 void MainWindow::updateActionStates() {
-    const bool hasModel = modelGrid_.GetPointer() != nullptr && !workingDirectory_.isEmpty();
+    const bool hasModel = workspace_ != Workspace::Part && modelGrid_.GetPointer() != nullptr && !workingDirectory_.isEmpty();
     const bool hasFullModel = hasModel && !meshOnlyPreview_;
     const bool hasResultFile = QFileInfo(resultFilePath_).isFile() || QFileInfo(legacyResultPath_).isFile();
     openAction_->setEnabled(!solving_);
@@ -722,6 +675,7 @@ void MainWindow::updateActionStates() {
     solveAction_->setToolTip(solving_ ? tr("正在求解并保存结果…") : tr("求解设置 · F5"));
     viewResultsAction_->setChecked(workspace_ == Workspace::Postprocess && componentCombo_->currentIndex() >= 0 &&
                                    contourCheck_->isChecked());
+    syncWorkbench();
 }
 
 void MainWindow::showResultOptions() {
@@ -733,7 +687,7 @@ void MainWindow::showResultOptions() {
     viewResultsAction_->setChecked(componentCombo_->currentIndex() >= 0);
     resultDialog_->adjustSize();  // 自动调整结果对话框大小
     // 计算结果对话框的合适位置
-    QPoint anchor = analysisPalette_->mapToGlobal(QPoint(analysisPalette_->width() + 14, 0));
+    QPoint anchor = meshCanvas_->mapToGlobal(QPoint(14, 14));
     QScreen *screen = QGuiApplication::screenAt(anchor);
     if (!screen)
         screen = QGuiApplication::primaryScreen();
@@ -913,7 +867,8 @@ void MainWindow::onOpenFile() {
             }
         }
         refreshConditionSymbols();
-        setWindowTitle(tr("CAEStudio — %1").arg(workingDirectory_));  // 更新窗口标题
+        rebuildInputTree();
+        syncWorkbench();
         appendLog(tr("工作目录: %1").arg(workingDirectory_));  // 更新日志
         appendLog(tr("已加载模型: %1").arg(inputFilePath_));  // 更新日志
         if (QFileInfo(existingResult).isFile())
@@ -1217,6 +1172,7 @@ void MainWindow::onSolve() {
         watcher->deleteLater();
         // 更新界面和日志
         solving_ = false;
+        rebuildInputTree();
         updateActionStates();
     });
 

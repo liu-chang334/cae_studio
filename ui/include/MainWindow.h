@@ -25,8 +25,12 @@ class QSlider;
 class QSpinBox;
 class QTimer;
 class QToolButton;
-class FloatingToolPalette;
-class SoftLogPanel;
+class PartModule;
+class QTreeWidget;
+class QTreeWidgetItem;
+class QTabWidget;
+class QStackedWidget;
+class QToolBar;
 class MeshViewport;
 class SectionDialog;
 
@@ -39,6 +43,7 @@ public:
 
 protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
 
 private slots:
     /// @brief 打开模型文件
@@ -52,6 +57,7 @@ private slots:
 
 private:
     enum class Workspace {
+        Part,
         Preprocess,  // 前处理
         Solve,  // 正在求解
         Postprocess  // 后处理
@@ -85,8 +91,10 @@ private:
     void applySection();
     void setupStepSelector();
     void setupResultPopup();
-    void setupToolPalettes();
-    void layoutOverlays();
+    void setupActions();
+    void setupWorkbench(QAction *fit, QAction *addView);
+    void rebuildInputTree();
+    void syncWorkbench();
     void showElementInfo(MeshId elementId);
     void showNodeInfo(MeshId nodeId);
     void refreshConditionSymbols();
@@ -109,12 +117,23 @@ private:
     void updateResultComponents();
 
     QPlainTextEdit *logWidget_ = nullptr;
-    SoftLogPanel *logPanel_ = nullptr;
+    QWidget *meshCanvas_ = nullptr;
+    PartModule *parts_ = nullptr;
+    QStackedWidget *pages_ = nullptr;
+    QTabWidget *treeTabs_ = nullptr;
+    QTreeWidget *modelTree_ = nullptr;
+    QTreeWidget *resultsTree_ = nullptr;
+    QTreeWidgetItem *partRoot_ = nullptr;
+    QTreeWidgetItem *inputRoot_ = nullptr;
+    QWidget *partContext_ = nullptr;
+    QComboBox *moduleCombo_ = nullptr;
+    QComboBox *modelCombo_ = nullptr;
+    QLabel *prompt_ = nullptr;
+    QToolBar *partBar_ = nullptr;
+    QAction *addViewAction_ = nullptr;
     QList<View> views_;
     int activeView_ = 0;
     QAction *linkViewsAction_ = nullptr;
-    FloatingToolPalette *selectionPalette_ = nullptr;
-    FloatingToolPalette *analysisPalette_ = nullptr;
     QWidget *stepPanel_ = nullptr;
     QComboBox *modelStepCombo_ = nullptr;
 
@@ -161,10 +180,9 @@ private:
     QAction *sectionAction_ = nullptr;
     SectionDialog *sectionDialog_ = nullptr;
 
-    Workspace workspace_ = Workspace::Preprocess;
+    Workspace workspace_ = Workspace::Part;
     bool solving_ = false;
     bool meshOnlyPreview_ = false;
-    bool palettesPlaced_ = false;
     QString workingDirectory_;
     QString inputFilePath_;
     QString resultFilePath_;

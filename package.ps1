@@ -25,6 +25,12 @@ $required = @(
     'bin\Qt6OpenGL.dll'
     'bin\Qt6OpenGLWidgets.dll'
     'bin\Qt6Svg.dll'
+    'bin\TKernel.dll'
+    'bin\TKPrim.dll'
+    'bin\TKBO.dll'
+    'bin\TKMesh.dll'
+    'licenses\OCCT\LICENSE_LGPL_21.txt'
+    'licenses\OCCT\OCCT_LGPL_EXCEPTION.txt'
     'bin\vc_redist.x64.exe'
     'plugins\platforms\qwindows.dll'
 )

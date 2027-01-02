@@ -1,0 +1,14 @@
+{
+    "version": 1,
+    "parts": [
+        {
+            "name": "Plate-1",
+            "base": "block",
+            "length": 100,
+            "width": 50,
+            "height": 30,
+            "radius": 25,
+            "holes": [[50, 25, 10]]
+        }
+    ]
+}
